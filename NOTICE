@@ -1,0 +1,19 @@
+PEM3D is developed under the MIT license; see LICENSE.
+
+The DEM port is based on src/dem_valid.f90 in
+Shota Takahashi's 2D DEM code
+(MIT, Copyright (c) 2026 Shota Takahashi).
+Its upstream copyright notice is retained in LICENSE. Stage 0 implements
+new infrastructure and a free-fall integrator. Stage 1 adapts the normal
+linearization, restitution damping and Coulomb limiting from actf_sub into
+src/pem3d_contact_force.f90, with the upstream notice in that file.
+Upstream revision: edbcad278d2593354ed45b390ce7808231b01697.
+The 3D history, nonlinear Hertz contact, periodic cells and common-contact
+torques are new implementations. Differences are recorded in docs/numerics.md.
+
+No code is taken from the unlicensed CS12-Laboratory/PEM repository.
+Contact with the original author/laboratory described in PLAN.md remains
+pending; this notice does not imply that such contact has occurred.
+
+toml-f v0.5.1 is an external fpm dependency, licensed under Apache-2.0 OR MIT.
+Its original notices remain with the dependency.

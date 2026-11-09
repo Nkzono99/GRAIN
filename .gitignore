@@ -1,0 +1,7 @@
+/build/
+*.mod
+*.smod
+*.o
+/examples/particles.csv
+/examples/contacts.csv
+__pycache__/

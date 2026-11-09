@@ -1,0 +1,35 @@
+name: Fortran tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        profile: [debug, release]
+    env:
+      OMP_NUM_THREADS: 2
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gfortran
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: fortran-lang/setup-fpm@v10
+        with:
+          fpm-version: "v0.12.0"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Unit and analytic tests
+        run: fpm test --compiler gfortran --profile ${{ matrix.profile }}
+      - name: CLI and CSV contracts
+        run: fpm run --compiler gfortran --profile ${{ matrix.profile }} --runner "python3 tools/check_cli.py"

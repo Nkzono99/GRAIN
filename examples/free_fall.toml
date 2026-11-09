@@ -1,0 +1,18 @@
+# Stage 0: two non-interacting spheres in an unbounded domain, all values in SI.
+[run]
+dt = 1.0e-5
+steps = 1000
+
+[domain]
+gravity = [0.0, 0.0, -1.62]
+
+[particles]
+radius = 35.0e-6
+density = 3000.0
+positions = [[0.0, 0.0, 0.5e-3], [0.1e-3, 0.0, 0.7e-3]]
+velocities = [[0.0, 0.0, 0.0], [0.001, -0.002, 0.003]]
+angular_velocities = [[0.0, 0.0, 0.0], [1.0, 2.0, 3.0]]
+
+[output]
+# Relative to this TOML file. The parent directory must already exist.
+particles_file = "particles.csv"

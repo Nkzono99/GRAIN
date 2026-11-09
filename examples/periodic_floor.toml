@@ -1,0 +1,29 @@
+# Two initially overlapping spheres across x's periodic seam, over a floor.
+# This is a contact smoke case, not an equilibrated packing.
+[run]
+dt = 1e-7
+steps = 1000
+
+[domain]
+lengths = [300e-6, 300e-6, 0]
+periodic_axes = ["x", "y"]
+floor_offset = 0.0
+gravity = [0, 0, -1.62]
+
+[particles]
+radius = 35e-6
+density = 3000
+positions = [[34.9e-6, 100e-6, 34.99e-6], [265.1e-6, 100e-6, 34.99e-6]]
+
+[material]
+young_modulus = 1e8
+poisson_ratio = 0.25
+
+[contact]
+normal = "hertz"
+restitution = 0.9
+friction = 0.5
+
+[output]
+particles_file = "particles.csv"
+contacts_file = "contacts.csv"

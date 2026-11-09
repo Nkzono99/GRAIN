@@ -1,0 +1,234 @@
+! SPDX-License-Identifier: MIT
+program test_contact_geometry
+  use pem3d_kinds, only: dp, i64, pi
+  use pem3d_particles, only: particles_t, initialize_particles
+  use pem3d_domain, only: domain_t, wrap_particles
+  use pem3d_contacts, only: contacts_t, rebuild_contacts
+  use pem3d_contact_force, only: contact_model_t, update_forces
+  use pem3d_integrator, only: step_dem
+  use pem3d_vectors, only: norm, cross, transport_tangent
+  use test_support, only: check, close_to, no_error
+  implicit none
+
+  call cells_against_brute_force()
+  call forces_and_history()
+  call periodic_history()
+  call periodic_energy()
+  print '(a)', 'PASS: cells, CSR, forces/torques, history rotation/reset and V5 periodic continuity/energy'
+contains
+  function model(young, friction) result(value)
+    real(dp), intent(in) :: young, friction
+    type(contact_model_t) :: value
+    value%normal = 'hertz'
+    value%young = young
+    value%wall_young = young
+    value%friction = friction
+  end function model
+
+  subroutine cells_against_brute_force()
+    integer, parameter :: n = 40
+    type(particles_t) :: p
+    type(domain_t) :: d
+    type(contacts_t) :: contacts
+    character(len=:), allocatable :: error
+    real(dp) :: x(3,n), zero(3,n), separation(3), overlap
+    integer :: i, j, axis, k, found, expected_count, trial
+
+    d%lengths = [4.5_dp, 4.5_dp, 0.0_dp]
+    d%periodic = [.true., .true., .false.]
+    do i = 1, n
+      x(:,i) = [4.5_dp*mod(13*i,97)/97, 4.5_dp*mod(37*i,101)/101, 5.0_dp*mod(23*i,103)/103]
+    end do
+    zero = 0
+    call initialize_particles(p, 1.0_dp, 1.0_dp, x, zero, zero)
+    p%radius = [(0.7_dp+0.1_dp*mod(i,4), i=1,n)]
+    do trial = 1, 2
+      if (trial == 2) p%position(3,n) = 1e12_dp
+      call rebuild_contacts(p, d, contacts, error)
+      call no_error(error)
+      expected_count = 0
+      do i = 1, n
+        do k = contacts%row(i), contacts%row(i+1)-1
+          call check(contacts%item(k)%i == i, 'CSR rows own the correct particle')
+          call check(contacts%item(k)%j > i, 'one orientation per particle pair')
+        end do
+        do j = i+1, n
+          separation = p%position(:,j)-p%position(:,i)
+          do axis = 1, 2
+            if (separation(axis) > d%lengths(axis)/2) separation(axis) = separation(axis)-d%lengths(axis)
+            if (separation(axis) < -d%lengths(axis)/2) separation(axis) = separation(axis)+d%lengths(axis)
+          end do
+          overlap = p%radius(i)+p%radius(j)-norm(separation)
+          found = 0
+          do k = contacts%row(i), contacts%row(i+1)-1
+            if (contacts%item(k)%j /= j) cycle
+            found = found+1
+            call close_to(contacts%item(k)%overlap, overlap, 1e-13_dp, 'cell geometry vs brute force')
+          end do
+          if (overlap > 0) then
+            expected_count = expected_count+1
+            call check(found == 1, 'two-cell periodic stencil neither misses nor duplicates a pair')
+          else
+            call check(found == 0, 'no non-contact pairs')
+          end if
+        end do
+      end do
+      call check(contacts%n == expected_count, 'complete contact set')
+    end do
+  end subroutine cells_against_brute_force
+
+  subroutine forces_and_history()
+    type(particles_t) :: p
+    type(domain_t) :: d
+    type(contact_model_t) :: law
+    type(contacts_t) :: contacts
+    character(len=:), allocatable :: error
+    real(dp) :: x(3,2), zero(3,2), total_torque(3), rotated(3), spring(3), force
+
+    x = 0
+    x(1,2) = 1.9_dp
+    zero = 0
+    d%gravity = 0
+    law = model(1e5_dp, 10.0_dp)
+    call initialize_particles(p, 1.0_dp, 3/(4*pi), x, zero, zero)
+    call update_forces(p, d, law, contacts, 0.0_dp, error)
+    call no_error(error)
+    call check(contacts%n == 1, 'one overlap')
+    force = (4.0_dp/3) * (1e5_dp/(2*(1-0.25_dp**2))) * sqrt(0.5_dp) * 0.1_dp**1.5_dp
+    call close_to(contacts%item(1)%fn, force, 1e-11_dp, 'two-material Hertz effective modulus')
+    contacts%item(1)%tangent = [0.0_dp, 0.001_dp, 0.002_dp]
+    call update_forces(p, d, law, contacts, 0.0_dp, error)
+    call no_error(error)
+    call close_to(norm(p%force(:,1)+p%force(:,2)), 0.0_dp, 1e-12_dp, 'Newton third law')
+    total_torque = cross(p%position(:,1),p%force(:,1)) + cross(p%position(:,2),p%force(:,2)) &
+      + p%torque(:,1) + p%torque(:,2)
+    call close_to(norm(total_torque), 0.0_dp, 1e-12_dp, 'common-point torque conserves angular momentum')
+    spring = contacts%item(1)%tangent
+    p%position(:,2) = [0.0_dp, 1.9_dp, 0.0_dp]
+    call update_forces(p, d, law, contacts, 0.0_dp, error)
+    call no_error(error)
+    call close_to(norm(contacts%item(1)%tangent-[-0.001_dp,0.0_dp,0.002_dp]), &
+      0.0_dp, 1e-15_dp, '90-degree normal rotation transports the spring')
+    call close_to(norm(contacts%item(1)%tangent), norm(spring), 1e-15_dp, 'rotation preserves spring energy')
+    rotated = transport_tangent([0.0_dp,1.0_dp,2.0_dp], [1.0_dp,0.0_dp,0.0_dp], [-1.0_dp,0.0_dp,0.0_dp])
+    call close_to(norm(rotated), sqrt(5.0_dp), 1e-15_dp, 'antiparallel transport is finite')
+    p%omega(:,1) = contacts%item(1)%normal
+    p%omega(:,2) = contacts%item(1)%normal
+    call update_forces(p, d, law, contacts, 0.01_dp, error)
+    call no_error(error)
+    spring = [-0.001_dp*cos(0.01_dp)-0.002_dp*sin(0.01_dp), 0.0_dp, &
+      0.002_dp*cos(0.01_dp)-0.001_dp*sin(0.01_dp)]
+    call close_to(norm(contacts%item(1)%tangent-spring), 0.0_dp, 1e-15_dp, 'common spin rotates contact frame')
+    call update_forces(p, d, law, contacts, 0.0_dp, error)
+    call no_error(error)
+    call close_to(norm(contacts%item(1)%tangent-spring), 0.0_dp, 1e-15_dp, 'force refresh does not advance history')
+    law%friction = 0.01_dp
+    call update_forces(p, d, law, contacts, 0.0_dp, error)
+    call no_error(error)
+    call close_to(norm(contacts%item(1)%ft), law%friction*contacts%item(1)%fn, 1e-12_dp, 'Coulomb cap')
+    law%restitution = 0.5_dp
+    p%velocity(:,1) = 1e4_dp*contacts%item(1)%normal
+    call update_forces(p, d, law, contacts, 0.0_dp, error)
+    call no_error(error)
+    call close_to(contacts%item(1)%fn, 0.0_dp, 0.0_dp, 'separation cannot produce attraction')
+    call close_to(norm(contacts%item(1)%tangent), 0.0_dp, 0.0_dp, 'unloaded spring is cleared')
+  end subroutine forces_and_history
+
+  subroutine periodic_history()
+    type(particles_t) :: p
+    type(domain_t) :: d
+    type(contact_model_t) :: law
+    type(contacts_t) :: contacts
+    character(len=:), allocatable :: error
+    real(dp) :: x(3,2), zero(3,2), spring(3), before(3)
+    integer(i64) :: key(3)
+
+    x(:,1) = [4.9_dp, 0.0_dp, 0.0_dp]
+    x(:,2) = [0.4_dp, 0.0_dp, 0.0_dp]
+    zero = 0
+    d%lengths = [5.0_dp, 0.0_dp, 0.0_dp]
+    d%periodic(1) = .true.
+    d%gravity = 0
+    law = model(1e5_dp, 10.0_dp)
+    call initialize_particles(p, 0.3_dp, 1.0_dp, x, zero, zero)
+    call update_forces(p, d, law, contacts, 0.0_dp, error)
+    call no_error(error)
+    spring = [0.0_dp, 0.001_dp, 0.0_dp]
+    contacts%item(1)%tangent = spring
+    call update_forces(p, d, law, contacts, 0.0_dp, error)
+    call no_error(error)
+    before = contacts%item(1)%ft
+    key = contacts%item(1)%key
+    call check(contacts%item(1)%shift(1) == 1, 'initial seam image')
+    p%position(1,:) = p%position(1,:) + 0.2_dp
+    call wrap_particles(p, d, error)
+    call no_error(error)
+    call update_forces(p, d, law, contacts, 0.0_dp, error)
+    call no_error(error)
+    call check(contacts%n == 1, 'contact survives crossing')
+    call check(contacts%item(1)%shift(1) == 0, 'local image changes on wrap')
+    call check(all(contacts%item(1)%key == key), 'unwrapped contact key remains stable')
+    call close_to(norm(contacts%item(1)%ft-before), 0.0_dp, 1e-10_dp, 'friction force is continuous across seam')
+    ! One complete relative winding returns to the same wrapped geometry but
+    ! is a different physical image; its history must start from zero.
+    p%position(1,1) = p%position(1,1) + d%lengths(1)
+    call wrap_particles(p, d, error)
+    call no_error(error)
+    call update_forces(p, d, law, contacts, 0.0_dp, error)
+    call no_error(error)
+    call close_to(norm(contacts%item(1)%tangent), 0.0_dp, 0.0_dp, 'new periodic image has no old history')
+    contacts%item(1)%tangent = spring
+    p%position(1,2) = 2.5_dp
+    call update_forces(p, d, law, contacts, 0.0_dp, error)
+    call no_error(error)
+    call check(contacts%n == 0, 'separated contact is removed')
+    p%position(1,2) = 0.6_dp
+    call update_forces(p, d, law, contacts, 0.0_dp, error)
+    call no_error(error)
+    call close_to(norm(contacts%item(1)%tangent), 0.0_dp, 0.0_dp, 're-contact resets history')
+    contacts%item(1)%tangent = spring
+    law%normal = 'none'
+    call update_forces(p, d, law, contacts, 0.0_dp, error)
+    call no_error(error)
+    law%normal = 'hertz'
+    call update_forces(p, d, law, contacts, 0.0_dp, error)
+    call no_error(error)
+    call close_to(norm(contacts%item(1)%tangent), 0.0_dp, 0.0_dp, 'disabled contact does not resurrect history')
+  end subroutine periodic_history
+
+  subroutine periodic_energy()
+    type(particles_t) :: p
+    type(domain_t) :: d
+    type(contact_model_t) :: law
+    type(contacts_t) :: contacts
+    character(len=:), allocatable :: error
+    real(dp) :: x(3,2), v(3,2), w(3,2), k, energy0, energy, max_error
+    integer :: step
+
+    x = 0
+    x(1,:) = [7.05_dp, 0.95_dp]
+    v = 0
+    v(1,:) = 10.0_dp
+    w = 0
+    d%lengths = [8.0_dp, 0.0_dp, 0.0_dp]
+    d%periodic(1) = .true.
+    d%gravity = 0
+    law = model(0.01_dp, 0.0_dp)
+    call initialize_particles(p, 1.0_dp, 3/(4*pi), x, v, w)
+    call update_forces(p, d, law, contacts, 0.0_dp, error)
+    call no_error(error)
+    k = (4.0_dp/3)*law%young/(2*(1-law%poisson**2))*sqrt(0.5_dp)
+    energy0 = 0.4_dp*k*contacts%item(1)%overlap**2.5_dp
+    max_error = 0
+    do step = 1, 3000
+      call step_dem(p, d, law, contacts, 2e-4_dp, error)
+      call no_error(error)
+      call check(contacts%n == 1, 'contact remains loaded while crossing seam')
+      energy = 0.5_dp*sum((p%velocity(1,:)-10.0_dp)**2) + 0.4_dp*k*contacts%item(1)%overlap**2.5_dp
+      max_error = max(max_error, abs(energy/energy0-1))
+    end do
+    call check(p%image(1,1) > 0_i64, 'V5 actually crosses periodic boundary')
+    call close_to(max_error, 0.0_dp, 2e-7_dp, 'V5 internal energy conservation')
+    print '(a,es12.4)', 'V5 maximum relative internal-energy error: ', max_error
+  end subroutine periodic_energy
+end program test_contact_geometry
