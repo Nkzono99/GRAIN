@@ -14,16 +14,18 @@ module pem3d_cells
     integer, allocatable :: head(:), next(:), index(:, :)
   end type cells_t
 contains
-  subroutine build_cells(particles, domain, cells, error)
+  subroutine build_cells(particles, domain, cells, error, extra_range)
     type(particles_t), intent(in) :: particles
     type(domain_t), intent(in) :: domain
     type(cells_t), intent(out) :: cells
     character(len=:), allocatable, intent(out) :: error
+    real(dp), intent(in), optional :: extra_range
     real(dp) :: cutoff, span(3), requested
     integer :: n, budget, axis, i, cell
 
     n = size(particles%id)
     cutoff = 2.0_dp * maxval(particles%radius)
+    if (present(extra_range)) cutoff = cutoff + extra_range
     budget = max(27, 8*n)
     do axis = 1, 3
       if (domain%periodic(axis)) then

@@ -19,6 +19,6 @@ source-form = "free"
 toml-f = { git = "https://github.com/toml-f/toml-f.git", tag = "v0.5.1" }
 
 [[executable]]
-name = "pem3d"
+name = "pem3d-sim"
 source-dir = "app"
 main = "pem3d.f90"

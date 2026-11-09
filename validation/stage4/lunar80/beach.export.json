@@ -1,0 +1,670 @@
+{
+  "schema": 1,
+  "overlap_policy": "shrink",
+  "max_dem_overlap_ratio": 0.0002600420690945855,
+  "radius_scale": 0.9997923130938856,
+  "floor_object_id": 1,
+  "particles": [
+    {
+      "particle_id": 1,
+      "beach_object_id": 2,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.140625,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 2,
+      "beach_object_id": 3,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.203125,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 3,
+      "beach_object_id": 4,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.046875,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 4,
+      "beach_object_id": 5,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.0,
+      "subdivisions": 2
+    },
+    {
+      "particle_id": 5,
+      "beach_object_id": 6,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.0078125,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 6,
+      "beach_object_id": 7,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.0,
+      "subdivisions": 2
+    },
+    {
+      "particle_id": 7,
+      "beach_object_id": 8,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.0,
+      "subdivisions": 2
+    },
+    {
+      "particle_id": 8,
+      "beach_object_id": 9,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.03125,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 9,
+      "beach_object_id": 10,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.0546875,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 10,
+      "beach_object_id": 11,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.0,
+      "subdivisions": 2
+    },
+    {
+      "particle_id": 11,
+      "beach_object_id": 12,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.015625,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 12,
+      "beach_object_id": 13,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.0,
+      "subdivisions": 2
+    },
+    {
+      "particle_id": 13,
+      "beach_object_id": 14,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.0,
+      "subdivisions": 2
+    },
+    {
+      "particle_id": 14,
+      "beach_object_id": 15,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.1015625,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 15,
+      "beach_object_id": 16,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.0390625,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 16,
+      "beach_object_id": 17,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.0078125,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 17,
+      "beach_object_id": 18,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.203125,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 18,
+      "beach_object_id": 19,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.0703125,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 19,
+      "beach_object_id": 20,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.0,
+      "subdivisions": 2
+    },
+    {
+      "particle_id": 20,
+      "beach_object_id": 21,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.046875,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 21,
+      "beach_object_id": 22,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.078125,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 22,
+      "beach_object_id": 23,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.0703125,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 23,
+      "beach_object_id": 24,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.1875,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 24,
+      "beach_object_id": 25,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.0234375,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 25,
+      "beach_object_id": 26,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.0546875,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 26,
+      "beach_object_id": 27,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.0390625,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 27,
+      "beach_object_id": 28,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.2421875,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 28,
+      "beach_object_id": 29,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.0,
+      "subdivisions": 2
+    },
+    {
+      "particle_id": 29,
+      "beach_object_id": 30,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.09375,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 30,
+      "beach_object_id": 31,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.171875,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 31,
+      "beach_object_id": 32,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.203125,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 32,
+      "beach_object_id": 33,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.0703125,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 33,
+      "beach_object_id": 34,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.5859375,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 34,
+      "beach_object_id": 35,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.265625,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 35,
+      "beach_object_id": 36,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.0,
+      "subdivisions": 2
+    },
+    {
+      "particle_id": 36,
+      "beach_object_id": 37,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.0625,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 37,
+      "beach_object_id": 38,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.796875,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 38,
+      "beach_object_id": 39,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.5234375,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 39,
+      "beach_object_id": 40,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.375,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 40,
+      "beach_object_id": 41,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.078125,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 41,
+      "beach_object_id": 42,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.5234375,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 42,
+      "beach_object_id": 43,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.25,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 43,
+      "beach_object_id": 44,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.2265625,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 44,
+      "beach_object_id": 45,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.7734375,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 45,
+      "beach_object_id": 46,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.4296875,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 46,
+      "beach_object_id": 47,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.765625,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 47,
+      "beach_object_id": 48,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.765625,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 48,
+      "beach_object_id": 49,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.046875,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 49,
+      "beach_object_id": 50,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.53125,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 50,
+      "beach_object_id": 51,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.1640625,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 51,
+      "beach_object_id": 52,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.015625,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 52,
+      "beach_object_id": 53,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.03125,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 53,
+      "beach_object_id": 54,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.5,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 54,
+      "beach_object_id": 55,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 1.0,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 55,
+      "beach_object_id": 56,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.859375,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 56,
+      "beach_object_id": 57,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.03125,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 57,
+      "beach_object_id": 58,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.984375,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 58,
+      "beach_object_id": 59,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 1.0,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 59,
+      "beach_object_id": 60,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 1.0,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 60,
+      "beach_object_id": 61,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.765625,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 61,
+      "beach_object_id": 62,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 1.0,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 62,
+      "beach_object_id": 63,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.9921875,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 63,
+      "beach_object_id": 64,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.3046875,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 64,
+      "beach_object_id": 65,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.859375,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 65,
+      "beach_object_id": 66,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 1.0,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 66,
+      "beach_object_id": 67,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.84375,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 67,
+      "beach_object_id": 68,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.0625,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 68,
+      "beach_object_id": 69,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.4375,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 69,
+      "beach_object_id": 70,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.609375,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 70,
+      "beach_object_id": 71,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 1.0,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 71,
+      "beach_object_id": 72,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 1.0,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 72,
+      "beach_object_id": 73,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.0859375,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 73,
+      "beach_object_id": 74,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.9296875,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 74,
+      "beach_object_id": 75,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.859375,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 75,
+      "beach_object_id": 76,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 1.0,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 76,
+      "beach_object_id": 77,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.9375,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 77,
+      "beach_object_id": 78,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.984375,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 78,
+      "beach_object_id": 79,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 0.8515625,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 79,
+      "beach_object_id": 80,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 1.0,
+      "subdivisions": 3
+    },
+    {
+      "particle_id": 80,
+      "beach_object_id": 81,
+      "original_radius_m": 3.5e-05,
+      "exported_radius_m": 3.499273095828599e-05,
+      "vertical_exposure_fraction": 1.0,
+      "subdivisions": 3
+    }
+  ],
+  "estimated_panels": 94560,
+  "contact_graph": "Keep the original contacts.csv; exported geometric gaps do not delete DEM bonds.",
+  "kind": "complete_case",
+  "sources": {
+    "particles": {
+      "path": "<work>/Github/PEM3D/validation/stage4/lunar80/particles.csv",
+      "sha256": "e543c057813cde70f6dbad08ee9d8aebdcf3995be912abe22f99d2b0e6ebeab2"
+    },
+    "config": {
+      "path": "<work>/Github/PEM3D/validation/stage4/lunar80/pem3d.toml",
+      "sha256": "826c852d159916609458fdcd650212894aad8c1bc068e6e648b58ae2004f222d"
+    },
+    "contacts": {
+      "path": "<work>/Github/PEM3D/validation/stage4/lunar80/contacts.csv",
+      "sha256": "2a08f42256d826220a9d9c55432f0458e0baf1cacf9d7e927bd732c0013042d3"
+    },
+    "template": {
+      "path": "<work>/Github/PEM3D/examples/beach-regolith3-template.toml",
+      "sha256": "8fe484fb6df7c16f13eb80676027b6f49932878f159e55c36fa89ab6bc721ce0"
+    }
+  }
+}

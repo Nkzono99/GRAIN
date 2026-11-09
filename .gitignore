@@ -5,3 +5,10 @@
 /examples/particles.csv
 /examples/contacts.csv
 __pycache__/
+.venv/
+/work/
+*.egg-info/
+/examples/diagnostics.csv
+/examples/summary.json
+/examples/checkpoint.bin*
+/examples/snapshot-*.bin

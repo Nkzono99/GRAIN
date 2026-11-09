@@ -11,6 +11,12 @@ Upstream revision: edbcad278d2593354ed45b390ce7808231b01697.
 The 3D history, nonlinear Hertz contact, periodic cells and common-contact
 torques are new implementations. Differences are recorded in docs/numerics.md.
 
+The EPSD rolling, constant pull-off and JKR adhesion, and tangential
+elastic-foundation (MDR) models are new implementations of the published
+equations cited in docs/numerics.md. No LAMMPS or LIGGGHTS source code is
+incorporated. LAMMPS is an optional, separately installed validation tool.
+Deposition, checkpointing, Python analysis and BEACH export are new code.
+
 No code is taken from the unlicensed CS12-Laboratory/PEM repository.
 Contact with the original author/laboratory described in PLAN.md remains
 pending; this notice does not imply that such contact has occurred.

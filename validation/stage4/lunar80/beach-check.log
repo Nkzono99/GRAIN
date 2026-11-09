@@ -1,0 +1,103 @@
++ SLURM_OPT='-p <queue>   -t 0:05:00 --rsc p=1:t=2:c=2'
++ COMM_EXEC=bash
++ shift
++ '[' -n '' -a -z '' ']'
++ '[' -n '' ']'
++ '[' '' = yes ']'
++ '[' false = true ']'
++ '[' '' = yes ']'
++ LANG=C.UTF-8
++ '[' -n bash -a -z '' ']'
++ /usr/bin/salloc -p <queue> -t 0:05:00 --rsc p=1:t=2:c=2 -- srun bash -lc 'module switch PrgEnvNvidia PrgEnvIntel/2023 && cd <work>/Github/PEM3D && .venv/bin/pem3d analyse build/runs/rain80/particles.csv --config build/runs/rain80/pem3d.toml --contacts build/runs/rain80/contacts.csv --output build/runs/rain80/analysis && .venv/bin/pem3d export-beach validation/stage4/lunar80/particles.csv --config validation/stage4/lunar80/pem3d.toml --contacts validation/stage4/lunar80/contacts.csv --template examples/beach-regolith3-template.toml --output validation/stage4/lunar80/beach.toml && .venv/bin/python tools/accept_packing.py validation/stage4/lunar80 && <work>/project_dust_charging/.venv/bin/beachx lint validation/stage4/lunar80/beach.toml --beach <work>/project_dust_charging/.runops/build/beach-1c3fe5628792-f507dbea/.local/bin/beach && <work>/project_dust_charging/.runops/build/beach-1c3fe5628792-f507dbea/.local/bin/beach --check-config validation/stage4/lunar80/beach.toml'
+salloc: Pending job allocation 26682826
+salloc: job 26682826 queued and waiting for resources
+salloc: job 26682826 has been allocated resources
+salloc: Granted job allocation 26682826
+salloc: Waiting for resource configuration
+salloc: Nodes xb0095 are ready for job
+{
+  "particles": 80,
+  "bed_height_m": 0.00029397781519297547,
+  "solid_fraction": 0.39896250557896334,
+  "max_overlap_ratio": 0.00026507945772302137,
+  "nonoverlap_radius_scale": 0.9998296676598409,
+  "bulk_bounds_m": [
+    7e-05,
+    0.00022397781519297547
+  ],
+  "bulk_solid_fraction": 0.47931824548092994,
+  "mean_coordination": 2.975,
+  "bulk_coordination": 3.0,
+  "rattlers_below_four_contacts": 55
+}
+Wrote complete_case: validation/stage4/lunar80/beach.toml; 80 spheres, 94560 panels
+{
+  "criteria": {
+    "bulk_fraction_target": 0.48,
+    "bulk_fraction_tolerance": 0.02
+  },
+  "checks": {
+    "particle_count_50_to_100": true,
+    "all_particles_present": true,
+    "converged": true,
+    "kinetic_energy": true,
+    "force_and_torque_residual": true,
+    "consecutive_final_checks": true,
+    "diagnostic_final_step": true,
+    "overlap_below_1e_minus_3": true,
+    "target_bulk_fraction": true,
+    "contact_count": true,
+    "contact_geometry_including_images": true,
+    "export_has_no_overlap": true,
+    "centers_preserved": true,
+    "uniform_radius_scale": true,
+    "particle_object_mapping": true,
+    "periodic2": true
+  },
+  "passed": true,
+  "statistics": {
+    "particles": 80,
+    "bed_height_m": 0.000300641604853089,
+    "solid_fraction": 0.39011941075597895,
+    "max_overlap_ratio": 0.0002600420690945855,
+    "nonoverlap_radius_scale": 0.9997923131938649,
+    "bulk_bounds_m": [
+      7e-05,
+      0.000230641604853089
+    ],
+    "bulk_solid_fraction": 0.49312935873095476,
+    "mean_coordination": 3.325,
+    "bulk_coordination": 3.736842105263158,
+    "rattlers_below_four_contacts": 45
+  },
+  "state": {
+    "status": "converged",
+    "steps": 1666000,
+    "time_s": 0.1666,
+    "particles": 80,
+    "contacts": 149,
+    "kinetic_energy_j": 1.041195690488005e-25,
+    "max_overlap_ratio": 0.0002600420690945855,
+    "force_ratio": 0.0003357158153452683
+  },
+  "radius_scale": 0.9997923130938856,
+  "panels": 94560
+}
+config=validation/stage4/lunar80/beach.toml
+schema=package:beach.config/schemas/beach.schema.json
+beach=<work>/project_dust_charging/.runops/build/beach-1c3fe5628792-f507dbea/.local/bin/beach
+checks=toml,schema,preflight
+status=ok
+config=validation/stage4/lunar80/beach.toml
+checks=toml,semantic
+status=ok
+salloc: Relinquishing job allocation 26682826
++ EXIT_CODE=0
++ '[' false = true ']'
++ echo ''
+
++ echo 'exit code: 0'
+exit code: 0
++ '[' 0 -eq 0 -o 0 -eq 255 ']'
++ :
++ exit 0

@@ -1,0 +1,40 @@
+
+["run"]
+"dt" = 1e-07
+"steps" = 2000000
+
+["domain"]
+"gravity" = [0.0, 0.0, -1.62]
+"lengths" = [0.00035, 0.00035, 0.0]
+"periodic_axes" = ["x", "y"]
+"floor_offset" = 0.0
+
+["particles"]
+"count" = 80
+"radius" = 3.5e-05
+"density" = 3000.0
+
+["material"]
+"young_modulus" = 100000000.0
+"poisson_ratio" = 0.25
+
+["contact"]
+"normal" = "hertz"
+"restitution" = 0.5
+"friction" = 0.5
+"tangential" = "mindlin"
+
+["deposition"]
+"mode" = "settle"
+"seed" = 42
+"height" = 0.0001
+"min_steps" = 2000000
+"kinetic_tolerance" = 1e-20
+"force_tolerance" = 0.001
+"quiet_checks" = 20
+
+["output"]
+"particles_file" = "particles.csv"
+"contacts_file" = "contacts.csv"
+"summary_file" = "summary.json"
+"diagnostics_file" = "diagnostics.csv"

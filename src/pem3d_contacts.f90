@@ -6,6 +6,7 @@ module pem3d_contacts
   use pem3d_domain, only: domain_t, minimum_image
   use pem3d_walls, only: plane_distance
   use pem3d_cells, only: cells_t, build_cells, neighbor_cells
+  use pem3d_adhesion, only: jkr_gap
   implicit none
   private
   public :: contact_t, contacts_t, rebuild_contacts
@@ -17,6 +18,11 @@ module pem3d_contacts
     real(dp) :: normal(3) = 0.0_dp     ! j -> i (floor -> particle)
     real(dp) :: overlap = 0.0_dp, arm_i = 0.0_dp, arm_j = 0.0_dp
     real(dp) :: tangent(3) = 0.0_dp    ! elastic tangential displacement
+    real(dp) :: stiffness = 0.0_dp   ! previous k_t for force-history transport
+    real(dp) :: micro_span = 0.0_dp, micro_radius = 0.0_dp
+    real(dp), allocatable :: micro(:,:) ! MDR spring displacement, allocated only when selected
+    real(dp) :: rolling(3) = 0.0_dp    ! elastic rolling moment (EPSD)
+    real(dp) :: mr(3) = 0.0_dp         ! total rolling torque on i
     real(dp) :: fn = 0.0_dp, ft(3) = 0.0_dp
     real(dp) :: previous_normal(3) = 0.0_dp
     real(dp) :: previous_arm_i = 0.0_dp, previous_arm_j = 0.0_dp
@@ -28,18 +34,23 @@ module pem3d_contacts
     type(contact_t), allocatable :: item(:)
   end type contacts_t
 contains
-  subroutine rebuild_contacts(particles, domain, contacts, error)
+  subroutine rebuild_contacts(particles, domain, contacts, error, work, young, wall_young)
     type(particles_t), intent(in) :: particles
     type(domain_t), intent(in) :: domain
     type(contacts_t), intent(inout) :: contacts
     character(len=:), allocatable, intent(out) :: error
+    real(dp), intent(in), optional :: work, young, wall_young
     type(cells_t) :: cells
     type(contacts_t) :: old
     type(contact_t) :: entry
-    real(dp) :: separation(3), distance, radius_sum
+    real(dp) :: separation(3), distance, radius_sum, gap, radius, search_gap, adhesion_work
     integer :: i, j, cell, nneighbors, neighbors(27), n, capacity
 
-    call build_cells(particles, domain, cells, error)
+    adhesion_work = 0.0_dp
+    if (present(work)) adhesion_work = work
+    search_gap = 0.0_dp
+    if (adhesion_work > 0) search_gap = jkr_gap(maxval(particles%radius)/2, young, adhesion_work)
+    call build_cells(particles, domain, cells, error, search_gap)
     if (allocated(error)) return
     n = size(particles%id)
     old%n = contacts%n
@@ -59,13 +70,18 @@ contains
             call minimum_image(particles, domain, i, j, separation, entry%shift, entry%key)
             radius_sum = particles%radius(i) + particles%radius(j)
             distance = norm(separation)
-            if (distance < radius_sum) then
+            entry%i = i
+            entry%j = j
+            gap = 0.0_dp
+            if (adhesion_work > 0 .and. old_index(old, entry) > 0) then
+              radius = particles%radius(i)*particles%radius(j)/radius_sum
+              gap = jkr_gap(radius, young, adhesion_work)
+            end if
+            if (distance < radius_sum+gap) then
               if (distance <= epsilon(1.0_dp) * radius_sum) then
                 error = 'Coincident particle centers; contact normal is undefined.'
                 return
               end if
-              entry%i = i
-              entry%j = j
               entry%normal = -separation / distance
               entry%overlap = radius_sum - distance
               ! Both torques act at one shared point: arms sum to separation.
@@ -83,9 +99,12 @@ contains
           error = 'Particle center is behind the floor; check positions or reduce dt.'
           return
         end if
-        if (distance < particles%radius(i)) then
-          entry = contact_t()
-          entry%i = i
+        entry = contact_t()
+        entry%i = i
+        gap = 0.0_dp
+        if (adhesion_work > 0 .and. old_index(old, entry) > 0) &
+          gap = jkr_gap(particles%radius(i), wall_young, adhesion_work)
+        if (distance < particles%radius(i)+gap) then
           entry%normal = domain%floor%normal
           entry%overlap = particles%radius(i) - distance
           entry%arm_i = distance
@@ -106,16 +125,17 @@ contains
     entry%previous_normal = entry%normal
     entry%previous_arm_i = entry%arm_i
     entry%previous_arm_j = entry%arm_j
-    if (allocated(old%row)) then
-      do k = old%row(entry%i), old%row(entry%i+1)-1
-        if (old%item(k)%j /= entry%j) cycle
-        if (any(old%item(k)%key /= entry%key)) cycle
+    k = old_index(old, entry)
+    if (k > 0) then
         entry%tangent = old%item(k)%tangent
+        entry%stiffness = old%item(k)%stiffness
+        entry%micro_span = old%item(k)%micro_span
+        entry%micro_radius = old%item(k)%micro_radius
+        if (allocated(old%item(k)%micro)) entry%micro = old%item(k)%micro
+        entry%rolling = old%item(k)%rolling
         entry%previous_normal = old%item(k)%normal
         entry%previous_arm_i = old%item(k)%arm_i
         entry%previous_arm_j = old%item(k)%arm_j
-        exit
-      end do
     end if
     if (contacts%n == size(contacts%item)) then
       allocate(grown(2*size(contacts%item)))
@@ -125,4 +145,20 @@ contains
     contacts%n = contacts%n + 1
     contacts%item(contacts%n) = entry
   end subroutine append_contact
+
+  integer function old_index(old, entry) result(found)
+    type(contacts_t), intent(in) :: old
+    type(contact_t), intent(in) :: entry
+    integer :: k
+    found = 0
+    if (.not. allocated(old%row)) return
+    ! Newly deposited particles have no row in the previous contact list.
+    if (entry%i >= size(old%row)) return
+    do k = old%row(entry%i), old%row(entry%i+1)-1
+      if (old%item(k)%j /= entry%j) cycle
+      if (any(old%item(k)%key /= entry%key)) cycle
+      found = k
+      return
+    end do
+  end function old_index
 end module pem3d_contacts

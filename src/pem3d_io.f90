@@ -1,12 +1,35 @@
 ! SPDX-License-Identifier: MIT
 module pem3d_io
+  use pem3d_kinds, only: dp, i64
   use pem3d_particles, only: particles_t
   use pem3d_contacts, only: contacts_t
   implicit none
   private
-  public :: write_particles_csv, write_contacts_csv
+  public :: write_particles_csv, write_contacts_csv, write_summary
 
 contains
+
+  subroutine write_summary(filename,status,step,dt,n,ncontacts,kinetic,overlap,force_ratio,error)
+    character(len=*), intent(in) :: filename,status
+    integer(i64), intent(in) :: step
+    integer, intent(in) :: n,ncontacts
+    real(dp), intent(in) :: dt,kinetic,overlap,force_ratio
+    character(len=:), allocatable, intent(out) :: error
+    integer :: unit,stat,close_stat
+    character(len=512) :: message
+    open(newunit=unit,file=filename,status='replace',action='write',iostat=stat,iomsg=message)
+    if (stat /= 0) then
+      error = 'Cannot open summary '//filename//': '//trim(message)
+      return
+    end if
+    write(unit,'(a,a,a,i0,a,es25.16e3,a,i0,a,i0,a,es25.16e3,a,es25.16e3,a,es25.16e3,a)', &
+      iostat=stat,iomsg=message) &
+      '{"status":"',status,'","steps":',step,',"time_s":',step*dt,',"particles":',n, &
+      ',"contacts":',ncontacts,',"kinetic_energy_j":',kinetic,',"max_overlap_ratio":',overlap, &
+      ',"force_ratio":',force_ratio,'}'
+    close(unit,iostat=close_stat)
+    if (stat /= 0 .or. close_stat /= 0) error = 'Cannot write summary '//filename//': '//trim(message)
+  end subroutine
 
   subroutine write_particles_csv(filename, particles, error)
     character(len=*), intent(in) :: filename

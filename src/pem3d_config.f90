@@ -4,8 +4,10 @@ module pem3d_config
   use pem3d_kinds, only: dp, i64
   use pem3d_domain, only: domain_t
   use pem3d_contact_force, only: contact_model_t
+  use pem3d_adhesion, only: jkr_gap
+  use pem3d_deposition, only: deposition_t
   use pem3d_vectors, only: norm
-  use tomlf, only: toml_table, toml_array, toml_key, toml_error, toml_parse, get_value, toml_len => len
+  use tomlf, only: toml_table, toml_array, toml_key, toml_error, toml_parse, toml_serialize, get_value, toml_len => len
   implicit none
   private
   public :: config_t, read_config, parse_config
@@ -16,10 +18,15 @@ module pem3d_config
     integer :: steps = 0
     type(domain_t) :: domain
     type(contact_model_t) :: contact
+    type(deposition_t) :: deposition
     real(dp) :: radius = 0.0_dp, density = 0.0_dp
     real(dp), allocatable :: positions(:, :), velocities(:, :), angular_velocities(:, :)
+    real(dp), allocatable :: radii(:)
     character(len=:), allocatable :: particles_file
     character(len=:), allocatable :: contacts_file
+    character(len=:), allocatable :: diagnostics_file, summary_file
+    character(len=:), allocatable :: checkpoint_file, restart_file, signature, snapshot_prefix
+    integer :: checkpoint_interval = 0, snapshot_interval = 0
   end type config_t
 
 contains
@@ -57,6 +64,11 @@ contains
         config%contacts_file = filename(:slash)//config%contacts_file
       end if
     end if
+    call resolve_path(filename,config%diagnostics_file)
+    call resolve_path(filename,config%summary_file)
+    call resolve_path(filename,config%checkpoint_file)
+    call resolve_path(filename,config%restart_file)
+    call resolve_path(filename,config%snapshot_prefix)
   end subroutine read_config
 
   ! In-memory form for tests and callers without a file; output paths stay relative.
@@ -84,7 +96,7 @@ contains
     integer :: stat, n
 
     call check_keys(table, [character(len=16) :: 'run', 'domain', 'particles', 'output', &
-      'material', 'contact'], '', error)
+      'material', 'contact', 'rolling', 'adhesion', 'deposition', 'checkpoint'], '', error)
     if (allocated(error)) return
 
     call get_section(table, 'run', section, error)
@@ -135,7 +147,8 @@ contains
     call get_section(table, 'particles', section, error)
     if (allocated(error)) return
     call check_keys(section, [character(len=20) :: 'radius', 'density', 'positions', &
-      'velocities', 'angular_velocities'], 'particles.', error)
+      'velocities', 'angular_velocities', 'radii', 'count', 'distribution', 'radius_min', 'radius_max', &
+      'log_sigma'], 'particles.', error)
     call read_real(section, 'radius', 'particles.radius', config%radius, error)
     call read_real(section, 'density', 'particles.density', config%density, error)
     if (allocated(error)) return
@@ -143,9 +156,22 @@ contains
       error = 'particles.radius and particles.density must be positive.'
       return
     end if
+    if (table%has_key('deposition')) then
+      call read_particle_source(section,config,error)
+      if (allocated(error)) return
+      allocate(config%positions(3,0),config%velocities(3,0),config%angular_velocities(3,0),config%radii(0))
+    else
+    if (section%has_key('count') .or. section%has_key('distribution') .or. section%has_key('radius_min') .or. &
+        section%has_key('radius_max') .or. section%has_key('log_sigma')) then
+      error = 'particles.count and distribution settings require [deposition].'
+      return
+    end if
     call read_matrix(section, 'positions', config%positions, error)
     if (allocated(error)) return
     n = size(config%positions, 2)
+    allocate(config%radii(n),source=config%radius)
+    if (section%has_key('radii')) call read_radii(section,config%radii,error)
+    if (allocated(error)) return
     if (section%has_key('velocities')) then
       call read_matrix(section, 'velocities', config%velocities, error)
       if (allocated(error)) return
@@ -166,13 +192,20 @@ contains
     else
       allocate(config%angular_velocities(3, n), source=0.0_dp)
     end if
+    end if
 
     config%particles_file = 'particles.csv'
     config%contacts_file = ''
+    config%diagnostics_file = ''
+    config%summary_file = ''
+    config%snapshot_prefix = ''
+    config%checkpoint_file = ''
+    config%restart_file = ''
     if (table%has_key('output')) then
       call get_section(table, 'output', section, error)
       if (allocated(error)) return
-      call check_keys(section, [character(len=16) :: 'particles_file', 'contacts_file'], 'output.', error)
+      call check_keys(section, [character(len=20) :: 'particles_file', 'contacts_file', &
+        'diagnostics_file','summary_file','snapshot_prefix','snapshot_interval'], 'output.', error)
       if (allocated(error)) return
       if (section%has_key('particles_file')) then
         call get_value(section, 'particles_file', config%particles_file, stat=stat)
@@ -200,11 +233,243 @@ contains
           return
         end if
       end if
+      call read_path(section,'diagnostics_file',config%diagnostics_file,error)
+      call read_path(section,'summary_file',config%summary_file,error)
+      call read_path(section,'snapshot_prefix',config%snapshot_prefix,error)
+      if (section%has_key('snapshot_interval')) &
+        call read_integer(section,'snapshot_interval',config%snapshot_interval,1,error)
+      if ((config%snapshot_interval > 0) .neqv. (len(config%snapshot_prefix) > 0)) &
+        error = 'output.snapshot_prefix and snapshot_interval must be specified together.'
+      if (allocated(error)) return
+      if (len(config%diagnostics_file) > 0) then
+        if (config%diagnostics_file == config%particles_file .or. config%diagnostics_file == config%contacts_file) &
+          error = 'output filenames must differ.'
+      end if
+      if (len(config%summary_file) > 0) then
+        if (config%summary_file == config%particles_file .or. config%summary_file == config%contacts_file .or. &
+          config%summary_file == config%diagnostics_file) error = 'output filenames must differ.'
+      end if
+    end if
+    if (table%has_key('checkpoint')) then
+      call get_section(table,'checkpoint',section,error)
+      if (allocated(error)) return
+      call check_keys(section,[character(len=16) :: 'file','interval','restart'],'checkpoint.',error)
+      call read_path(section,'file',config%checkpoint_file,error)
+      call read_path(section,'restart',config%restart_file,error)
+      if (section%has_key('interval')) call read_integer(section,'interval',config%checkpoint_interval,1,error)
+      if (config%checkpoint_interval > 0 .and. len(config%checkpoint_file) == 0) &
+        error = 'checkpoint.interval requires checkpoint.file.'
+      if (allocated(error)) return
+      if (len(config%checkpoint_file) > 0) then
+        if (config%checkpoint_file == config%particles_file .or. config%checkpoint_file == config%contacts_file .or. &
+            config%checkpoint_file == config%diagnostics_file .or. config%checkpoint_file == config%summary_file) &
+          error = 'checkpoint.file must differ from output files.'
+      end if
     end if
     call read_contact_settings(table, config%contact, error)
     if (allocated(error)) return
+    call read_cohesive_settings(table, config%contact, error)
+    if (allocated(error)) return
+    if (table%has_key('deposition')) call read_deposition_settings(table,config,error)
+    if (allocated(error)) return
     call validate_domain(config, error)
+    if (allocated(error)) return
+    ! Bind checkpoints to every physical/deposition setting; output paths,
+    ! restart controls and the final step limit may change on continuation.
+    call table%delete('output')
+    call table%delete('checkpoint')
+    call get_value(table,'run',section)
+    call section%delete('steps')
+    config%signature = toml_serialize(table)
   end subroutine decode_config
+
+  subroutine resolve_path(filename,path)
+    character(len=*), intent(in) :: filename
+    character(len=:), allocatable, intent(inout) :: path
+    integer :: slash
+    if (len(path) == 0) return
+    if (path(1:1) == '/') return
+    slash = scan(filename,'/',back=.true.)
+    if (slash > 0) path = filename(:slash)//path
+  end subroutine
+
+  subroutine read_path(section,key,path,error)
+    type(toml_table), intent(inout) :: section
+    character(len=*), intent(in) :: key
+    character(len=:), allocatable, intent(inout) :: path,error
+    integer :: stat
+    if (allocated(error) .or. .not. section%has_key(key)) return
+    call get_value(section,key,path,stat=stat)
+    if (stat /= 0) then
+      error = key//' must be a string.'
+    else if (len_trim(path) == 0) then
+      error = key//' must not be empty.'
+    end if
+  end subroutine
+
+  subroutine read_integer(section,key,value,minimum,error)
+    type(toml_table), intent(inout) :: section
+    character(len=*), intent(in) :: key
+    integer, intent(inout) :: value
+    integer, intent(in) :: minimum
+    character(len=:), allocatable, intent(inout) :: error
+    integer(i64) :: parsed
+    integer :: stat
+    if (allocated(error)) return
+    call get_value(section,key,parsed,stat=stat)
+    if (stat /= 0) then
+      error = key//' must be an integer.'
+    else if (parsed < minimum .or. parsed > huge(value)-1) then
+      error = key//' is outside the supported integer range.'
+    else
+      value = int(parsed)
+    end if
+  end subroutine
+
+  subroutine read_radii(section,radii,error)
+    type(toml_table), intent(inout) :: section
+    real(dp), intent(inout) :: radii(:)
+    character(len=:), allocatable, intent(inout) :: error
+    type(toml_array), pointer :: array
+    integer :: i,stat
+    if (allocated(error)) return
+    call get_value(section,'radii',array,requested=.false.,stat=stat)
+    if (stat /= 0 .or. .not. associated(array)) then
+      error = 'particles.radii must be an array.'
+      return
+    end if
+    if (toml_len(array) /= size(radii)) then
+      error = 'particles.radii must have one radius per position.'
+      return
+    end if
+    do i=1,size(radii)
+      call get_value(array,i,radii(i),stat=stat)
+      if (stat /= 0) then
+        error = 'particles.radii entries must be real numbers.'
+        return
+      end if
+    end do
+    if (any(.not. ieee_is_finite(radii)) .or. any(radii <= 0)) error = 'particles.radii must be finite and positive.'
+  end subroutine
+
+  subroutine read_particle_source(section,config,error)
+    type(toml_table), intent(inout) :: section
+    type(config_t), intent(inout) :: config
+    character(len=:), allocatable, intent(inout) :: error
+    character(len=:), allocatable :: name
+    integer :: stat
+    if (allocated(error)) return
+    if (section%has_key('positions') .or. section%has_key('velocities') .or. section%has_key('angular_velocities') &
+        .or. section%has_key('radii')) then
+      error = 'Generated deposition cannot also specify explicit particle arrays.'
+      return
+    end if
+    call read_integer(section,'count',config%deposition%count,1,error)
+    if (allocated(error)) return
+    if (section%has_key('distribution')) then
+      call get_value(section,'distribution',name,stat=stat)
+      if (stat /= 0) then
+        error = 'particles.distribution must be a string.'
+        return
+      end if
+      select case (name)
+      case ('fixed','uniform','lognormal')
+        config%deposition%distribution = name
+      case default
+        error = 'particles.distribution must be fixed, uniform or lognormal.'
+        return
+      end select
+    end if
+    if (config%deposition%distribution == 'fixed') then
+      if (section%has_key('radius_min') .or. section%has_key('radius_max') .or. section%has_key('log_sigma')) &
+        error = 'Fixed radii do not accept distribution parameters.'
+      config%deposition%radius_min = config%radius
+      config%deposition%radius_max = config%radius
+    else
+      call read_real(section,'radius_min','particles.radius_min',config%deposition%radius_min,error)
+      call read_real(section,'radius_max','particles.radius_max',config%deposition%radius_max,error)
+      if (section%has_key('log_sigma')) &
+        call read_real(section,'log_sigma','particles.log_sigma',config%deposition%log_sigma,error)
+      if (allocated(error)) return
+      if (config%deposition%radius_min <= 0 .or. &
+          config%deposition%radius_max <= config%deposition%radius_min) error = 'Require 0 < radius_min < radius_max.'
+      if (config%deposition%distribution == 'lognormal') then
+        if (config%deposition%log_sigma <= 0 .or. config%radius < config%deposition%radius_min .or. &
+            config%radius > config%deposition%radius_max) &
+          error = 'Lognormal radius (median) must be inside the truncation bounds; log_sigma must be positive.'
+      else if (section%has_key('log_sigma')) then
+        error = 'log_sigma applies only to a lognormal distribution.'
+      end if
+    end if
+  end subroutine
+
+  subroutine read_deposition_settings(table,config,error)
+    type(toml_table), intent(inout) :: table
+    type(config_t), intent(inout) :: config
+    character(len=:), allocatable, intent(inout) :: error
+    type(toml_table), pointer :: section
+    character(len=:), allocatable :: mode
+    integer :: stat
+    call get_section(table,'deposition',section,error)
+    if (allocated(error)) return
+    call check_keys(section,[character(len=32) :: 'mode','seed','interval','height','speed','kinetic_tolerance', &
+      'force_tolerance','overlap_tolerance','check_interval','quiet_checks','min_steps', &
+      'pre_adhesion_kinetic_tolerance','pre_adhesion_force_tolerance'],'deposition.',error)
+    if (allocated(error)) return
+    call get_value(section,'mode',mode,stat=stat)
+    if (stat /= 0) then
+      error = 'deposition.mode must be a string.'
+      return
+    end if
+    select case (mode)
+    case ('rain','settle','settle_then_adhere')
+      config%deposition%mode = mode
+    case default
+      error = 'deposition.mode must be rain, settle or settle_then_adhere.'
+      return
+    end select
+    if (section%has_key('seed')) call read_integer(section,'seed',config%deposition%seed,1,error)
+    if (section%has_key('check_interval')) &
+      call read_integer(section,'check_interval',config%deposition%check_interval,1,error)
+    if (section%has_key('quiet_checks')) call read_integer(section,'quiet_checks',config%deposition%quiet_checks,1,error)
+    if (section%has_key('min_steps')) call read_integer(section,'min_steps',config%deposition%min_steps,0,error)
+    if (section%has_key('interval')) call read_real(section,'interval','deposition.interval',config%deposition%interval,error)
+    if (section%has_key('height')) call read_real(section,'height','deposition.height',config%deposition%height,error)
+    if (section%has_key('speed')) call read_real(section,'speed','deposition.speed',config%deposition%speed,error)
+    if (section%has_key('kinetic_tolerance')) &
+      call read_real(section,'kinetic_tolerance','deposition.kinetic_tolerance',config%deposition%kinetic_tolerance,error)
+    if (section%has_key('force_tolerance')) &
+      call read_real(section,'force_tolerance','deposition.force_tolerance',config%deposition%force_tolerance,error)
+    if (section%has_key('overlap_tolerance')) &
+      call read_real(section,'overlap_tolerance','deposition.overlap_tolerance',config%deposition%overlap_tolerance,error)
+    if (allocated(error)) return
+    config%deposition%pre_adhesion_kinetic_tolerance = config%deposition%kinetic_tolerance
+    config%deposition%pre_adhesion_force_tolerance = config%deposition%force_tolerance
+    if (section%has_key('pre_adhesion_kinetic_tolerance')) &
+      call read_real(section,'pre_adhesion_kinetic_tolerance','deposition.pre_adhesion_kinetic_tolerance', &
+        config%deposition%pre_adhesion_kinetic_tolerance,error)
+    if (section%has_key('pre_adhesion_force_tolerance')) &
+      call read_real(section,'pre_adhesion_force_tolerance','deposition.pre_adhesion_force_tolerance', &
+        config%deposition%pre_adhesion_force_tolerance,error)
+    if (allocated(error)) return
+    if (mode /= 'settle_then_adhere' .and. &
+        (section%has_key('pre_adhesion_kinetic_tolerance') .or. section%has_key('pre_adhesion_force_tolerance'))) then
+      error = 'Pre-adhesion thresholds apply only to settle_then_adhere.'
+      return
+    end if
+    if (config%deposition%interval <= 0 .or. config%deposition%height <= 0 .or. config%deposition%speed < 0 .or. &
+        config%deposition%kinetic_tolerance <= 0 .or. config%deposition%force_tolerance <= 0 .or. &
+        config%deposition%overlap_tolerance <= 0 .or. config%deposition%pre_adhesion_kinetic_tolerance <= 0 .or. &
+        config%deposition%pre_adhesion_force_tolerance <= 0) then
+      error = 'Deposition intervals, height and tolerances must be positive; speed must be nonnegative.'
+    else if (.not. all(config%domain%periodic(:2)) .or. .not. config%domain%floor%enabled .or. &
+        norm(config%domain%floor%normal-[0.0_dp,0.0_dp,1.0_dp]) > 1e-12_dp .or. &
+        any(abs(config%domain%gravity(:2)) > 0) .or. config%domain%gravity(3) >= 0) then
+      error = 'Deposition requires x/y periodicity, a horizontal +z floor, and downward gravity.'
+    else if (mode == 'settle_then_adhere' .and. config%contact%adhesion%model == 'none') then
+      error = 'settle_then_adhere requires a nonzero adhesion model.'
+    end if
+  end subroutine
 
   subroutine read_periodic(table, domain, error)
     type(toml_table), intent(inout) :: table
@@ -257,7 +522,7 @@ contains
       call get_section(table, 'contact', section, error)
       if (allocated(error)) return
       call check_keys(section, [character(len=32) :: 'normal', 'restitution', 'friction', &
-        'reference_overlap_ratio', 'tangential_damping_ratio'], 'contact.', error)
+        'reference_overlap_ratio', 'tangential_damping_ratio', 'tangential'], 'contact.', error)
       if (allocated(error)) return
       call get_value(section, 'normal', name, stat=stat)
       if (stat /= 0) then
@@ -275,6 +540,18 @@ contains
         call section%get_keys(keys)
         if (size(keys) > 1) error = 'contact.normal="none" cannot include active contact parameters.'
       else
+        if (section%has_key('tangential')) then
+          call get_value(section,'tangential',name,stat=stat)
+          if (stat /= 0) then
+            error = 'contact.tangential must be a string.'
+            return
+          end if
+          if (name /= 'mindlin' .and. name /= 'mdr') then
+            error = 'contact.tangential must be mindlin or mdr.'
+            return
+          end if
+          model%tangential = name
+        end if
         call read_real(section, 'restitution', 'contact.restitution', model%restitution, error)
         call read_real(section, 'friction', 'contact.friction', model%friction, error)
         if (section%has_key('reference_overlap_ratio')) call read_real(section, 'reference_overlap_ratio', &
@@ -319,19 +596,104 @@ contains
     end if
   end subroutine read_contact_settings
 
+  subroutine read_cohesive_settings(table, model, error)
+    type(toml_table), intent(inout) :: table
+    type(contact_model_t), intent(inout) :: model
+    character(len=:), allocatable, intent(inout) :: error
+    type(toml_table), pointer :: section
+    character(len=:), allocatable :: name
+    integer :: stat
+    if (allocated(error)) return
+    if (model%normal == 'none' .and. (table%has_key('rolling') .or. table%has_key('adhesion'))) then
+      error = '[rolling] and [adhesion] require an active contact.normal model.'
+      return
+    end if
+    if (table%has_key('rolling')) then
+      call get_section(table, 'rolling', section, error)
+      if (allocated(error)) return
+      call check_keys(section, [character(len=16) :: 'model','friction','damping_ratio'], 'rolling.', error)
+      if (allocated(error)) return
+      name = 'epsd'
+      if (section%has_key('model')) then
+        call get_value(section, 'model', name, stat=stat)
+        if (stat /= 0) then
+          error = 'rolling.model must be a string.'
+          return
+        end if
+      end if
+      select case (name)
+      case ('none', 'epsd', 'constant')
+        model%rolling = name
+      case default
+        error = 'rolling.model must be "none", "epsd" or "constant".'
+        return
+      end select
+      if (model%rolling /= 'none') call read_real(section,'friction','rolling.friction',model%rolling_friction,error)
+      if (section%has_key('damping_ratio')) &
+        call read_real(section,'damping_ratio','rolling.damping_ratio',model%rolling_damping,error)
+      if (allocated(error)) return
+      if (model%rolling_friction < 0 .or. model%rolling_damping < 0) &
+        error = 'rolling.friction and rolling.damping_ratio must be nonnegative.'
+      if (model%rolling == 'none' .and. (section%has_key('friction') .or. section%has_key('damping_ratio'))) &
+        error = 'rolling.model="none" cannot include active rolling parameters.'
+      if (model%rolling == 'constant' .and. section%has_key('damping_ratio')) &
+        error = 'rolling.damping_ratio applies only to EPSD.'
+    end if
+    if (allocated(error)) return
+    if (table%has_key('adhesion')) then
+      call get_section(table, 'adhesion', section, error)
+      if (allocated(error)) return
+      call check_keys(section, [character(len=20) :: 'model','pull_off_force','work_of_adhesion'], 'adhesion.', error)
+      if (allocated(error)) return
+      name = 'constant'
+      if (section%has_key('model')) then
+        call get_value(section, 'model', name, stat=stat)
+        if (stat /= 0) then
+          error = 'adhesion.model must be a string.'
+          return
+        end if
+      end if
+      select case (name)
+      case ('none')
+        if (section%has_key('pull_off_force') .or. section%has_key('work_of_adhesion')) &
+          error = 'adhesion.model="none" cannot include active adhesion parameters.'
+      case ('constant')
+        call read_real(section,'pull_off_force','adhesion.pull_off_force',model%adhesion%force,error)
+        if (model%adhesion%force <= 0) error = 'adhesion.pull_off_force must be positive.'
+        if (section%has_key('work_of_adhesion')) error = 'work_of_adhesion applies only to JKR.'
+      case ('jkr')
+        call read_real(section,'work_of_adhesion','adhesion.work_of_adhesion',model%adhesion%work,error)
+        if (model%adhesion%work <= 0) error = 'adhesion.work_of_adhesion must be positive.'
+        if (model%normal /= 'hertz') error = 'JKR requires contact.normal="hertz".'
+        if (section%has_key('pull_off_force')) error = 'pull_off_force applies only to constant adhesion.'
+      case default
+        error = 'adhesion.model must be "none", "constant" or "jkr".'
+      end select
+      if (allocated(error)) return
+      model%adhesion%model = name
+    end if
+  end subroutine read_cohesive_settings
+
   subroutine validate_domain(config, error)
     type(config_t), intent(inout) :: config
     character(len=:), allocatable, intent(out) :: error
     integer :: axis
-    real(dp) :: length
+    real(dp) :: length, gap, young, rmax
 
     if (any(config%domain%lengths < 0.0_dp)) then
       error = 'domain.lengths must be nonnegative.'
       return
     end if
+    rmax = max(config%radius,config%deposition%radius_max)
+    if (size(config%radii) > 0) rmax = max(rmax,maxval(config%radii))
     do axis = 1, 3
       if (.not. config%domain%periodic(axis)) cycle
-      if (config%domain%lengths(axis) <= 4.0_dp * config%radius) then
+      gap = 0
+      if (config%contact%adhesion%model == 'jkr') then
+        young = config%contact%young/(2*(1-config%contact%poisson**2))
+        gap = jkr_gap(rmax/2,young,config%contact%adhesion%work)
+      end if
+      if (config%domain%lengths(axis) <= 4.0_dp * rmax + 2*gap) then
         error = 'domain.lengths on periodic axes must exceed four particle radii (unique contact image).'
         return
       end if

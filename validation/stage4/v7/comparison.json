@@ -1,0 +1,88 @@
+{
+  "seed-42": {
+    "pem3d": {
+      "particles": 80,
+      "bed_height_m": 0.00024659204528284666,
+      "solid_fraction": 0.47562818013650476,
+      "max_overlap_ratio": 2.062828295262521e-05,
+      "nonoverlap_radius_scale": 0.9999812934467976,
+      "bulk_bounds_m": [
+        7e-05,
+        0.00017659204528284667
+      ],
+      "bulk_solid_fraction": 0.5808393436468882,
+      "mean_coordination": 4.025,
+      "bulk_coordination": 4.571428571428571,
+      "rattlers_below_four_contacts": 30,
+      "kinetic_energy_j": 2.4643072618148995e-20,
+      "force_and_torque_ratio": 6.197933283118864e-08
+    },
+    "lammps": {
+      "particles": 80,
+      "bed_height_m": 0.000266087548206782,
+      "solid_fraction": 0.4407802113418457,
+      "max_overlap_ratio": 1.9827432768233493e-05,
+      "nonoverlap_radius_scale": 0.9999820709602159,
+      "bulk_bounds_m": [
+        7e-05,
+        0.00019608754820678198
+      ],
+      "bulk_solid_fraction": 0.5670618357896671,
+      "mean_coordination": 4.2,
+      "bulk_coordination": 4.566037735849057,
+      "rattlers_below_four_contacts": 21,
+      "kinetic_energy_j": 1.5043763883921225e-19,
+      "force_ratio": 1.8956333423927593e-15
+    },
+    "delta_bulk_fraction": 0.013777507857221094,
+    "delta_bulk_coordination": 0.005390835579514253,
+    "limits": {
+      "fraction": 0.05,
+      "coordination": 1.0
+    },
+    "passed": true
+  },
+  "seed-73": {
+    "pem3d": {
+      "particles": 80,
+      "bed_height_m": 0.00028127169755292887,
+      "solid_fraction": 0.41698516684903353,
+      "max_overlap_ratio": 1.946809466061644e-05,
+      "nonoverlap_radius_scale": 0.9999811982302708,
+      "bulk_bounds_m": [
+        7e-05,
+        0.00021127169755292887
+      ],
+      "bulk_solid_fraction": 0.5542285446708675,
+      "mean_coordination": 4.05,
+      "bulk_coordination": 4.672413793103448,
+      "rattlers_below_four_contacts": 34,
+      "kinetic_energy_j": 1.7801393852780296e-21,
+      "force_and_torque_ratio": 1.945545007461692e-05
+    },
+    "lammps": {
+      "particles": 80,
+      "bed_height_m": 0.0002360928662791712,
+      "solid_fraction": 0.4967796256720962,
+      "max_overlap_ratio": 1.8975330507683234e-05,
+      "nonoverlap_radius_scale": 0.9999810246694923,
+      "bulk_bounds_m": [
+        7e-05,
+        0.0001660928662791712
+      ],
+      "bulk_solid_fraction": 0.6031341514817026,
+      "mean_coordination": 4.0,
+      "bulk_coordination": 4.930232558139535,
+      "rattlers_below_four_contacts": 30,
+      "kinetic_energy_j": 2.3270318295522372e-17,
+      "force_ratio": 7.341391004073105e-07
+    },
+    "delta_bulk_fraction": 0.04890560681083511,
+    "delta_bulk_coordination": 0.25781876503608636,
+    "limits": {
+      "fraction": 0.05,
+      "coordination": 1.0
+    },
+    "passed": true
+  }
+}

@@ -1,0 +1,56 @@
+# SI units. Reproducible 80-sphere lunar packing; see docs/deposition.md.
+[run]
+dt = 1e-7
+steps = 5000000
+
+[domain]
+gravity = [0.0, 0.0, -1.62]
+lengths = [3.5e-4, 3.5e-4, 0.0]
+periodic_axes = ["x", "y"]
+floor_offset = 0.0
+
+[particles]
+count = 80
+radius = 3.5e-5
+density = 3000.0
+distribution = "fixed"
+
+[material]
+young_modulus = 1e8
+poisson_ratio = 0.25
+
+[contact]
+normal = "hertz"
+restitution = 0.5
+friction = 0.5
+
+[rolling]
+model = "epsd"
+friction = 0.3
+damping_ratio = 0.3
+
+[adhesion]
+model = "constant"
+pull_off_force = 1.7e-7
+
+[deposition]
+mode = "settle_then_adhere"
+seed = 42
+height = 1e-4
+kinetic_tolerance = 1e-20
+force_tolerance = 1e-3
+overlap_tolerance = 1e-3
+check_interval = 1000
+quiet_checks = 20
+
+[output]
+particles_file = "particles.csv"
+contacts_file = "contacts.csv"
+diagnostics_file = "diagnostics.csv"
+summary_file = "summary.json"
+snapshot_prefix = "snapshot-"
+snapshot_interval = 100000
+
+[checkpoint]
+file = "checkpoint.bin"
+interval = 100000

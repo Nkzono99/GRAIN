@@ -1,0 +1,6 @@
+{
+  "lammps_version": 20250722,
+  "alpha": 0.48188001312648493,
+  "lammps_coeff_restitution_parameter": 0.4999164521727856,
+  "conversion": "equal Hertz damping prefactors; no empirical calibration"
+}

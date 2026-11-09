@@ -4,60 +4,158 @@ program pem3d
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use pem3d_kinds, only: dp, i64
   use pem3d_config, only: config_t, read_config
-  use pem3d_particles, only: particles_t, initialize_particles
+  use pem3d_particles, only: particles_t, initialize_particles, set_radii
   use pem3d_integrator, only: step_gravity, step_dem
   use pem3d_domain, only: wrap_particles
   use pem3d_contacts, only: contacts_t
-  use pem3d_contact_force, only: update_forces
-  use pem3d_io, only: write_particles_csv, write_contacts_csv
+  use pem3d_contact_force, only: contact_model_t, update_forces
+  use pem3d_deposition, only: deposition_state_t, initialize_deposition, insert_rain, measure_state
+  use pem3d_io, only: write_particles_csv, write_contacts_csv, write_summary
+  use pem3d_checkpoint, only: read_checkpoint, write_checkpoint, write_snapshot
   implicit none
   type(config_t) :: config
   type(particles_t) :: particles
   type(contacts_t) :: contacts
-  character(len=:), allocatable :: filename, error
-  integer :: arg_length
-  integer(i64) :: step
+  type(contact_model_t) :: model
+  type(deposition_state_t) :: deposition
+  character(len=:), allocatable :: filename, error, status
+  character(len=512) :: message
+  integer :: arg_length, diagnostics_unit, stat, max_particles
+  integer(i64) :: step, completed
+  logical :: generated, changed
+  real(dp) :: kinetic, overlap, force_ratio, kinetic_limit, force_limit
 
   if (command_argument_count() /= 1) then
-    write(error_unit, '(a)') 'Usage: pem3d CONFIG.toml'
+    write(error_unit, '(a)') 'Usage: pem3d-sim CONFIG.toml'
     stop 1
   end if
   call get_command_argument(1, length=arg_length)
   allocate(character(len=arg_length) :: filename)
   call get_command_argument(1, filename)
   if (filename == '--help' .or. filename == '-h') then
-    print '(a)', 'Usage: pem3d CONFIG.toml'
-    print '(a)', 'Spherical DEM: Hertz/linear contact, friction, floor and x/y periodicity (SI units).'
+    print '(a)', 'Usage: pem3d-sim CONFIG.toml'
+    print '(a)', 'Spherical DEM: contact, adhesion, rolling, deposition and periodicity (SI units).'
     stop
   end if
 
   call read_config(filename, config, error)
   if (allocated(error)) call fail(error)
-  call initialize_particles(particles, config%radius, config%density, &
-    config%positions, config%velocities, config%angular_velocities)
+  generated = config%deposition%mode /= 'explicit'
+  if (generated) then
+    call initialize_deposition(config%deposition,config%domain,config%radius,config%density,particles,deposition)
+  else
+    call initialize_particles(particles, config%radius, config%density, &
+      config%positions, config%velocities, config%angular_velocities)
+    call set_radii(particles,config%radii,config%density)
+  end if
+  completed = 0
+  max_particles = size(particles%id)
+  if (generated) max_particles = config%deposition%count
+  if (len(config%restart_file) > 0) then
+    call read_checkpoint(config%restart_file,config%signature,max_particles,completed,particles,contacts,deposition,error)
+    if (allocated(error)) call fail(error)
+    if (completed > config%steps) call fail('run.steps is earlier than the checkpoint step.')
+  end if
+  model = config%contact
+  if (.not. deposition%adhesion_active) model%adhesion%model = 'none'
   if (any(.not. ieee_is_finite(particles%mass)) .or. any(.not. ieee_is_finite(particles%inertia))) then
     call fail('Particle mass or inertia is not finite; check radius and density.')
   end if
   if (any(particles%mass <= tiny(1.0_dp)) .or. any(particles%inertia <= tiny(1.0_dp))) then
     call fail('Particle mass or inertia is too small; check radius and density.')
   end if
-  call wrap_particles(particles, config%domain, error)
-  if (allocated(error)) call fail(error)
-  call update_forces(particles, config%domain, config%contact, contacts, 0.0_dp, error)
-  if (allocated(error)) call fail(error)
+  if (len(config%restart_file) == 0) then
+    call wrap_particles(particles, config%domain, error)
+    if (allocated(error)) call fail(error)
+    call update_forces(particles, config%domain, model, contacts, 0.0_dp, error)
+    if (allocated(error)) call fail(error)
+  end if
+  if (len(config%diagnostics_file) > 0) then
+    open(newunit=diagnostics_unit,file=config%diagnostics_file,status='replace',action='write',iostat=stat,iomsg=message)
+    if (stat /= 0) call fail('Cannot open diagnostics: '//trim(message))
+    write(diagnostics_unit,'(a)',iostat=stat,iomsg=message) &
+      'step,time_s,n,kinetic_energy_j,max_overlap_ratio,force_ratio,adhesion_active'
+    if (stat /= 0) call fail('Cannot write diagnostics: '//trim(message))
+  end if
   ! The loop's final increment must also fit when steps is the largest int32.
-  do step = 1_i64, int(config%steps, i64)
-    if (config%contact%normal == 'none') then
+  do step = completed+1_i64, int(config%steps, i64)
+    if (deposition%converged) exit
+    if (generated) then
+      call insert_rain(config%deposition,config%domain,config%radius,config%density, &
+        real(step-1,dp)*config%dt,particles,deposition,changed)
+      if (changed) then
+        call update_forces(particles,config%domain,model,contacts,0.0_dp,error)
+        if (allocated(error)) call fail(error)
+        deposition%quiet = 0
+      end if
+    end if
+    if (model%normal == 'none') then
       call step_gravity(particles, config%domain%gravity, config%dt)
       call wrap_particles(particles, config%domain, error)
     else
-      call step_dem(particles, config%domain, config%contact, contacts, config%dt, error)
+      call step_dem(particles, config%domain, model, contacts, config%dt, error)
     end if
     if (allocated(error)) call fail(error)
+    completed = step
+    if (modulo(step,int(config%deposition%check_interval,i64)) == 0) then
+      call measure_state(particles,config%domain,contacts,kinetic,overlap,force_ratio)
+      if (len(config%diagnostics_file) > 0) then
+        write(diagnostics_unit,'(i0,",",es25.16e3,",",i0,3(",",es25.16e3),",",i0)',iostat=stat,iomsg=message) &
+          step,step*config%dt,size(particles%id),kinetic,overlap,force_ratio,merge(1,0,deposition%adhesion_active)
+        if (stat /= 0) call fail('Cannot write diagnostics: '//trim(message))
+      end if
+      if (generated .and. step >= config%deposition%min_steps .and. deposition%inserted == config%deposition%count) then
+        kinetic_limit = config%deposition%kinetic_tolerance
+        force_limit = config%deposition%force_tolerance
+        if (.not. deposition%adhesion_active) then
+          kinetic_limit = config%deposition%pre_adhesion_kinetic_tolerance
+          force_limit = config%deposition%pre_adhesion_force_tolerance
+        end if
+        if (kinetic <= kinetic_limit .and. overlap <= config%deposition%overlap_tolerance .and. &
+            force_ratio <= force_limit) then
+          deposition%quiet = deposition%quiet+1
+        else
+          deposition%quiet = 0
+        end if
+        if (deposition%quiet >= config%deposition%quiet_checks) then
+          if (.not. deposition%adhesion_active) then
+            model = config%contact
+            deposition%adhesion_active = .true.
+            deposition%quiet = 0
+            call update_forces(particles,config%domain,model,contacts,0.0_dp,error)
+            if (allocated(error)) call fail(error)
+            print '(a,i0)', 'Adhesion enabled after settling at step ',step
+          else
+            deposition%converged = .true.
+            exit
+          end if
+        end if
+      end if
+    end if
+    if (config%checkpoint_interval > 0) then
+      if (modulo(step,int(config%checkpoint_interval,i64)) == 0) then
+        call write_checkpoint(config%checkpoint_file,config%signature,step,particles,contacts,deposition,error)
+        if (allocated(error)) call fail(error)
+      end if
+    end if
+    if (config%snapshot_interval > 0) then
+      if (modulo(step,int(config%snapshot_interval,i64)) == 0) then
+        call write_snapshot(config%snapshot_prefix,step,config%dt,particles,error)
+        if (allocated(error)) call fail(error)
+      end if
+    end if
   end do
+  if (len(config%diagnostics_file) > 0) then
+    close(diagnostics_unit,iostat=stat,iomsg=message)
+    if (stat /= 0) call fail('Cannot close diagnostics: '//trim(message))
+  end if
   if (any(.not. ieee_is_finite(particles%position)) .or. any(.not. ieee_is_finite(particles%velocity)) .or. &
     any(.not. ieee_is_finite(particles%omega))) then
     call fail('Non-finite final state; check input magnitudes and run duration.')
+  end if
+  if (len(config%checkpoint_file) > 0) then
+    call write_checkpoint(config%checkpoint_file,config%signature,completed,particles,contacts,deposition,error)
+    if (allocated(error)) call fail(error)
   end if
   call write_particles_csv(config%particles_file, particles, error)
   if (allocated(error)) call fail(error)
@@ -65,8 +163,17 @@ program pem3d
     call write_contacts_csv(config%contacts_file, contacts, error)
     if (allocated(error)) call fail(error)
   end if
-  print '(a,i0,a,es16.8e3,a)', 'Completed ', config%steps, ' steps; time = ', &
-    real(config%steps, dp) * config%dt, ' s'
+  status = 'completed'
+  if (generated) status = 'max_steps'
+  if (deposition%converged) status = 'converged'
+  call measure_state(particles,config%domain,contacts,kinetic,overlap,force_ratio)
+  if (len(config%summary_file) > 0) then
+    call write_summary(config%summary_file,status,completed,config%dt,size(particles%id), &
+      contacts%n,kinetic,overlap,force_ratio,error)
+    if (allocated(error)) call fail(error)
+  end if
+  print '(a,i0,a,es16.8e3,3a)', 'Completed ', completed, ' steps; time = ', &
+    real(completed, dp) * config%dt, ' s; status=',status
   print '(a,i0,2a)', 'Wrote ', size(particles%id), ' particles to ', config%particles_file
 
 contains

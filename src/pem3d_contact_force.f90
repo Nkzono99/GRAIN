@@ -12,17 +12,23 @@ module pem3d_contact_force
   use pem3d_particles, only: particles_t
   use pem3d_domain, only: domain_t
   use pem3d_contacts, only: contact_t, contacts_t, rebuild_contacts
+  use pem3d_adhesion, only: adhesion_t, pull_off, jkr_radius, jkr_force
+  use pem3d_microslip, only: microslip_force
   implicit none
   private
   public :: contact_model_t, contact_coefficients, update_forces
 
   type :: contact_model_t
     character(len=8) :: normal = 'none'
+    character(len=8) :: tangential = 'mindlin'
     real(dp) :: young = 0.0_dp, poisson = 0.25_dp
     real(dp) :: wall_young = 0.0_dp, wall_poisson = 0.25_dp
     real(dp) :: restitution = 1.0_dp, friction = 0.0_dp
     real(dp) :: reference_overlap_ratio = 0.05_dp
     real(dp) :: tangential_damping_ratio = 1.0_dp
+    type(adhesion_t) :: adhesion
+    character(len=8) :: rolling = 'none'
+    real(dp) :: rolling_friction = 0.0_dp, rolling_damping = 0.3_dp
   end type contact_model_t
 contains
   pure subroutine contact_coefficients(model, wall, radius, mass, overlap, reference, elastic, kt, cn, ct)
@@ -70,7 +76,7 @@ contains
     real(dp), intent(in) :: dt
     character(len=:), allocatable, intent(out) :: error
     real(dp), intent(in), optional :: history_velocity(:, :), history_omega(:, :)
-    real(dp) :: reference, vi(3), vj(3), wi(3), wj(3), force(3), moment(3)
+    real(dp) :: reference, vi(3), vj(3), wi(3), wj(3), force(3), moment(3), young, wall_young, work
     integer :: i, j, k
 
     do i = 1, size(particles%id)
@@ -83,7 +89,11 @@ contains
       if (allocated(contacts%item)) deallocate(contacts%item)
       return
     end if
-    call rebuild_contacts(particles, domain, contacts, error)
+    young = model%young/(2*(1-model%poisson**2))
+    wall_young = 1/((1-model%poisson**2)/model%young + (1-model%wall_poisson**2)/model%wall_young)
+    work = 0
+    if (model%adhesion%model == 'jkr') work = model%adhesion%work
+    call rebuild_contacts(particles, domain, contacts, error, work, young, wall_young)
     if (allocated(error)) return
     reference = model%reference_overlap_ratio * sum(particles%radius) / real(size(particles%id), dp)
     do k = 1, contacts%n
@@ -105,10 +115,10 @@ contains
       force = contacts%item(k)%fn * contacts%item(k)%normal + contacts%item(k)%ft
       moment = cross(contacts%item(k)%normal, contacts%item(k)%ft)
       particles%force(:, i) = particles%force(:, i) + force
-      particles%torque(:, i) = particles%torque(:, i) - contacts%item(k)%arm_i * moment
+      particles%torque(:, i) = particles%torque(:, i) - contacts%item(k)%arm_i * moment + contacts%item(k)%mr
       if (j > 0) then
         particles%force(:, j) = particles%force(:, j) - force
-        particles%torque(:, j) = particles%torque(:, j) - contacts%item(k)%arm_j * moment
+        particles%torque(:, j) = particles%torque(:, j) - contacts%item(k)%arm_j * moment - contacts%item(k)%mr
       end if
     end do
     if (any(.not. ieee_is_finite(particles%force)) .or. any(.not. ieee_is_finite(particles%torque))) then
@@ -123,7 +133,7 @@ contains
     real(dp), intent(in) :: reference, dt, velocity_mid(3), wi_mid(3), wj_mid(3)
     real(dp) :: effective_radius, effective_mass, elastic, kt, cn, ct, vn, limit, magnitude
     real(dp) :: relative(3), vt(3), vt_mid(3), normal_mid(3), spin(3), angle
-    real(dp) :: arm_i_mid, arm_j_mid
+    real(dp) :: arm_i_mid, arm_j_mid, a, young, fc, load, kn, kr, cr, inertia, relative_spin(3), spin_mid(3), history_scale
     integer :: i, j
 
     i = contact%i
@@ -140,15 +150,25 @@ contains
     end if
     vn = dot_product(relative, contact%normal)
     vt = relative - vn * contact%normal - cross(spin, contact%normal)
-    call contact_coefficients(model, j == 0, effective_radius, effective_mass, contact%overlap, &
+    young = model%young/(2*(1-model%poisson**2))
+    if (j == 0) young = 1/((1-model%poisson**2)/model%young + (1-model%wall_poisson**2)/model%wall_young)
+    a = sqrt(effective_radius*max(0.0_dp, contact%overlap))
+    if (model%adhesion%model == 'jkr') &
+      a = jkr_radius(contact%overlap, effective_radius, young, model%adhesion%work)
+    call contact_coefficients(model, j == 0, effective_radius, effective_mass, a*a/effective_radius, &
       reference, elastic, kt, cn, ct)
-    contact%fn = max(0.0_dp, elastic - cn * vn)
-    if (contact%fn <= 0.0_dp .or. model%friction <= 0.0_dp) then
-      contact%tangent = 0.0_dp
-      contact%ft = 0.0_dp
-      return
+    fc = pull_off(model%adhesion, effective_radius)
+    if (model%adhesion%model == 'jkr') then
+      elastic = jkr_force(a, effective_radius, young, model%adhesion%work)
+      contact%fn = elastic-cn*vn
+    else
+      elastic = elastic-fc
+      contact%fn = max(-fc, elastic-cn*vn)
     end if
+    load = contact%fn
+    if (model%adhesion%model /= 'none') load = max(0.0_dp, elastic+2*fc)
     contact%tangent = transport_tangent(contact%tangent, contact%previous_normal, contact%normal)
+    contact%rolling = transport_tangent(contact%rolling, contact%previous_normal, contact%normal)
     normal_mid = contact%previous_normal + contact%normal
     if (norm(normal_mid) > epsilon(1.0_dp)) then
       normal_mid = normal_mid / norm(normal_mid)
@@ -157,21 +177,70 @@ contains
     end if
     ! Common rotation about the normal transports the spring, without adding
     ! a twisting resistance. A stationary wall's reference frame does not spin.
+    angle = 0
     if (j > 0) then
       angle = 0.5_dp * dt * dot_product(wi_mid+wj_mid, normal_mid)
       contact%tangent = spin_tangent(contact%tangent, contact%normal, angle)
+      contact%rolling = spin_tangent(contact%rolling, contact%normal, angle)
     end if
     arm_i_mid = 0.5_dp * (contact%previous_arm_i + contact%arm_i)
     arm_j_mid = 0.5_dp * (contact%previous_arm_j + contact%arm_j)
     vt_mid = velocity_mid - dot_product(velocity_mid, normal_mid)*normal_mid &
       - cross(arm_i_mid*wi_mid + arm_j_mid*wj_mid, normal_mid)
-    contact%tangent = contact%tangent + dt * transport_tangent(vt_mid, normal_mid, contact%normal)
+    ! Mindlin force history: newly formed contact area carries no old shear.
+    ! On unloading, scale elastic force by a_new/a_old (Walton/Thornton).
+    ! tangent stores the equivalent displacement F_elastic/(-k_t).
+    history_scale = 1
+    if (kt > 0 .and. contact%stiffness > 0) then
+      if (kt > contact%stiffness) contact%tangent = contact%tangent*(contact%stiffness/kt)
+      history_scale = (kt+contact%stiffness)/(2*kt)
+    end if
+    contact%tangent = contact%tangent + dt*history_scale*transport_tangent(vt_mid, normal_mid, contact%normal)
+    contact%stiffness = kt
     contact%ft = -kt * contact%tangent - ct * vt
-    limit = model%friction * contact%fn
+    limit = model%friction * load
     magnitude = norm(contact%ft)
-    if (magnitude > limit) then
+    if (limit <= 0.0_dp .or. kt <= 0.0_dp) then
+      contact%tangent = 0
+      contact%ft = 0
+    else if (magnitude > limit) then
       contact%ft = contact%ft * (limit/magnitude)
       contact%tangent = -(contact%ft + ct*vt) / kt
+    end if
+    if (model%tangential == 'mdr') then
+      call microslip_force(contact,a,kt,ct,load,model%friction,effective_radius,young,effective_mass,vn,vt, &
+        transport_tangent(vt_mid,normal_mid,contact%normal),angle,dt)
+    end if
+
+    contact%mr = 0
+    limit = model%rolling_friction*load*effective_radius
+    if (model%rolling == 'none' .or. limit <= 0.0_dp) then
+      contact%rolling = 0
+      return
+    end if
+    relative_spin = particles%omega(:,i)
+    if (j > 0) relative_spin = relative_spin-particles%omega(:,j)
+    relative_spin = relative_spin-dot_product(relative_spin,contact%normal)*contact%normal
+    if (model%rolling == 'constant') then
+      if (norm(relative_spin) > tiny(1.0_dp)) contact%mr = -limit*relative_spin/norm(relative_spin)
+      return
+    end if
+    ! Ai et al. EPSD, 3D prefactor 2.25; f=0 (dashpot off at full mobilisation).
+    kn = 2*young*a
+    if (model%normal == 'linear') kn = (4.0_dp/3)*young*sqrt(effective_radius*reference)
+    kr = 2.25_dp*kn*model%rolling_friction**2*effective_radius**2
+    inertia = particles%inertia(i)+particles%mass(i)*contact%arm_i**2
+    if (j > 0) inertia = 1/(1/inertia+1/(particles%inertia(j)+particles%mass(j)*contact%arm_j**2))
+    cr = 2*model%rolling_damping*sqrt(inertia*kr)
+    spin_mid = wi_mid-wj_mid
+    spin_mid = spin_mid-dot_product(spin_mid,normal_mid)*normal_mid
+    contact%rolling = contact%rolling-kr*dt*transport_tangent(spin_mid,normal_mid,contact%normal)
+    magnitude = norm(contact%rolling)
+    if (magnitude >= limit) then
+      contact%rolling = contact%rolling*(limit/magnitude)
+      contact%mr = contact%rolling
+    else
+      contact%mr = contact%rolling-cr*relative_spin
     end if
   end subroutine evaluate_contact
 end module pem3d_contact_force

@@ -6,6 +6,8 @@ Usage: fpm run --runner 'python3 tools/check_cli.py'
 
 import csv
 import math
+import json
+import struct
 from pathlib import Path
 import subprocess
 import sys
@@ -170,6 +172,125 @@ class CommandLineTests(unittest.TestCase):
         self.config.write_text(self.config.read_text() + '\n[adhesion]\nmodel = "jkr"\n')
         self.assertIn("adhesion", self.invoke(self.config, success=False).stderr)
         self.assertFalse(self.output.exists())
+
+    def test_checkpoint_preserves_contact_history(self):
+        source = (EXAMPLE.parent / "periodic_floor.toml").read_text()
+        source += '\n[rolling]\nfriction=0.1\n[adhesion]\npull_off_force=1.7e-7\n'
+        source = source.replace('normal = "hertz"', 'normal = "hertz"\ntangential = "mdr"')
+        self.config.write_text(source)
+        self.invoke(self.config)
+        expected_particles = self.output.read_bytes()
+        expected_contacts = (self.case / "contacts.csv").read_bytes()
+        self.config.write_text(source.replace("steps = 1000", "steps = 500") + '\n[checkpoint]\nfile="state.bin"\n')
+        self.invoke(self.config)
+        self.assertTrue((self.case / "state.bin").exists())
+        self.assertFalse((self.case / "state.bin.tmp").exists())
+        self.config.write_text(source + '\n[checkpoint]\nrestart="state.bin"\n')
+        self.invoke(self.config)
+        self.assertEqual(self.output.read_bytes(), expected_particles)
+        self.assertEqual((self.case / "contacts.csv").read_bytes(), expected_contacts)
+        self.config.write_text(source.replace("1.7e-7", "1.8e-7") + '\n[checkpoint]\nrestart="state.bin"\n')
+        self.assertIn("checkpoint", self.invoke(self.config, success=False).stderr)
+        data = bytearray((self.case / "state.bin").read_bytes())
+        data[len(data)//2] ^= 1
+        (self.case / "state.bin").write_bytes(data)
+        self.config.write_text(source + '\n[checkpoint]\nrestart="state.bin"\n')
+        self.assertIn("corrupt", self.invoke(self.config, success=False).stderr)
+
+    def test_deposition_convergence_and_adhesion_switch(self):
+        source = (EXAMPLE.parent / "lunar80.toml").read_text()
+        source = source[:source.index("[checkpoint]")]
+        source = source.replace("count = 80", "count = 1").replace("steps = 5000000", "steps = 20000")
+        source = source.replace("height = 1e-4", "height = 1e-8")
+        source = source.replace("check_interval = 1000", "check_interval = 50").replace("quiet_checks = 20", "quiet_checks = 5")
+        source = source.replace("snapshot_interval = 100000", "snapshot_interval = 50")
+        self.config.write_text(source)
+        result = self.invoke(self.config)
+        summary = json.loads((self.case / "summary.json").read_text())
+        self.assertEqual(summary["status"], "converged", result.stdout)
+        self.assertIn("Adhesion enabled", result.stdout)
+        self.assertLess(summary["steps"], 20000)
+        self.assertLessEqual(summary["max_overlap_ratio"], 1e-3)
+        self.assertLessEqual(summary["kinetic_energy_j"], 1e-20)
+        self.assertLessEqual(summary["force_ratio"], 1e-3)
+        snapshot = sorted(self.case.glob("snapshot-*.bin"))[-1].read_bytes()
+        self.assertEqual(snapshot[:12], b"PEM3DSNP0001")
+        endian = "<" if snapshot[12:16] == b"\x04\x03\x02\x01" else ">"
+        count, step, time = struct.unpack_from(endian+"iqd", snapshot, 16)
+        self.assertEqual(count, 1)
+        self.assertAlmostEqual(time, step*1e-7)
+        self.assertEqual(len(snapshot), 120)
+
+    def test_rain_seed_and_restart(self):
+        source = (EXAMPLE.parent / "lunar80.toml").read_text()
+        source = source[:source.index("[checkpoint]")]
+        source = "\n".join(line for line in source.splitlines() if not line.startswith("pre_adhesion_"))+"\n"
+        source = source.replace("count = 80", "count = 4").replace("steps = 5000000", "steps = 1000")
+        source = source.replace('mode = "settle_then_adhere"', 'mode = "rain"\ninterval = 2e-5')
+        source = source.replace('distribution = "fixed"', 'distribution = "uniform"\nradius_min=2e-5\nradius_max=6e-5')
+        self.config.write_text(source)
+        self.invoke(self.config)
+        expected = self.output.read_bytes()
+        self.assertEqual(len(self.rows()), 4)
+        for row in self.rows():
+            self.assertTrue(2e-5 <= float(row["r"]) <= 6e-5)
+        self.config.write_text(source.replace("steps = 1000", "steps = 250")+'\n[checkpoint]\nfile="rain.bin"\n')
+        self.invoke(self.config)
+        self.config.write_text(source+'\n[checkpoint]\nrestart="rain.bin"\n')
+        self.invoke(self.config)
+        self.assertEqual(self.output.read_bytes(), expected)
+        self.config.write_text(source.replace("seed = 42", "seed = 43"))
+        self.invoke(self.config)
+        self.assertNotEqual(self.output.read_bytes(), expected)
+
+    def test_max_steps_is_not_convergence(self):
+        source = (EXAMPLE.parent / "lunar80.toml").read_text().replace("steps = 5000000", "steps = 0")
+        self.config.write_text(source)
+        self.invoke(self.config)
+        self.assertEqual(json.loads((self.case / "summary.json").read_text())["status"], "max_steps")
+
+    def test_polydisperse_explicit_radii(self):
+        source = self.config.read_text().replace("density = 3000.0", "density = 3000.0\nradii=[2e-5,6e-5]")
+        self.config.write_text(source)
+        self.invoke(self.config)
+        self.assertEqual([float(row["r"]) for row in self.rows()], [2e-5, 6e-5])
+
+    def test_truncated_lognormal_statistics_and_narrow_bounds(self):
+        source = (EXAMPLE.parent / "lunar80.toml").read_text().split("[checkpoint]")[0]
+        source = source.replace("steps = 5000000", "steps = 0").replace("count = 80", "count = 4096")
+        lo, hi = 3.5e-5*math.exp(-0.4), 3.5e-5*math.exp(0.4)
+        source = source.replace('distribution = "fixed"',
+                                'distribution = "lognormal"\nradius_min=%.17g\nradius_max=%.17g\nlog_sigma=0.2' % (lo, hi))
+        self.config.write_text(source)
+        self.invoke(self.config)
+        values = [float(row["r"]) for row in self.rows()]
+        self.assertTrue(all(lo <= r <= hi for r in values))
+        logs = [math.log(r/3.5e-5) for r in values]
+        mean = sum(logs)/len(logs)
+        sigma = math.sqrt(sum((x-mean)**2 for x in logs)/len(logs))
+        self.assertLess(abs(mean), 0.01)
+        self.assertTrue(0.16 < sigma < 0.19)  # sigma=0.2 normal truncated at +/-2 sigma
+        source = source.replace("count = 4096", "count = 16").replace("log_sigma=0.2", "log_sigma=1e6")
+        source = source.replace("radius_min=%.17g" % lo, "radius_min=3.4999999999e-5")
+        source = source.replace("radius_max=%.17g" % hi, "radius_max=3.5000000001e-5")
+        self.config.write_text(source)
+        self.invoke(self.config)  # bounded rejection even for extremely narrow truncation
+        self.assertEqual(len(self.rows()), 16)
+
+    def test_invalid_deposition_and_cohesion_parameters(self):
+        source = (EXAMPLE.parent / "lunar80.toml").read_text().replace("steps = 5000000", "steps = 0")
+        replacements = [("count = 80", "count = 0"), ("seed = 42", "seed = 0"),
+                        ('model = "epsd"', 'model = "unknown"'),
+                        ('model = "epsd"', 'model = "constant"'),  # EPSD damping is irrelevant
+                        ("pull_off_force = 1.7e-7", "pull_off_force = -1.0"),
+                        ('model = "constant"', 'model = "jkr"'),  # JKR needs W, not Fc
+                        ("quiet_checks = 20", "quiet_checks = 0"),
+                        ('distribution = "fixed"', 'distribution = "lognormal"\nradius_min=2e-5\nradius_max=6e-5\nlog_sigma=-1.0')]
+        for old, new in replacements:
+            with self.subTest(new=new):
+                self.config.write_text(source.replace(old, new))
+                self.invoke(self.config, success=False)
+                self.assertFalse(self.output.exists())
 
 
 if __name__ == "__main__":

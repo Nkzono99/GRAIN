@@ -3,7 +3,7 @@ module pem3d_particles
   use pem3d_kinds, only: dp, pi, i64
   implicit none
   private
-  public :: particles_t, initialize_particles
+  public :: particles_t, initialize_particles, set_radii, append_particle
 
   ! SI units. Spheres need angular velocity but no orientation state.
   type :: particles_t
@@ -36,4 +36,36 @@ contains
     particles%force = 0.0_dp
     particles%torque = 0.0_dp
   end subroutine initialize_particles
+
+  subroutine set_radii(particles, radii, density)
+    type(particles_t), intent(inout) :: particles
+    real(dp), intent(in) :: radii(:), density
+    particles%radius = radii
+    particles%mass = (4*pi/3)*density*radii**3
+    particles%inertia = 0.4_dp*particles%mass*radii**2
+  end subroutine
+
+  subroutine append_particle(particles, radius, density, position, velocity)
+    type(particles_t), intent(inout) :: particles
+    real(dp), intent(in) :: radius, density, position(3), velocity(3)
+    type(particles_t) :: next
+    real(dp), allocatable :: x(:,:), v(:,:), w(:,:), radii(:)
+    integer :: n
+    n = size(particles%id)
+    allocate(x(3,n+1),v(3,n+1),w(3,n+1),radii(n+1))
+    x(:,:n) = particles%position
+    v(:,:n) = particles%velocity
+    w(:,:n) = particles%omega
+    radii(:n) = particles%radius
+    x(:,n+1) = position
+    v(:,n+1) = velocity
+    w(:,n+1) = 0
+    radii(n+1) = radius
+    call initialize_particles(next,radius,density,x,v,w)
+    call set_radii(next,radii,density)
+    next%image(:,:n) = particles%image
+    next%force(:,:n) = particles%force
+    next%torque(:,:n) = particles%torque
+    particles = next
+  end subroutine
 end module pem3d_particles

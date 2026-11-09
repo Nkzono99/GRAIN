@@ -1,0 +1,294 @@
+# Geometry/plasma template from project_dust_charging/cases/regolith3-ico-pe,
+# as inspected 2026-11-09. Electron AND proton temperatures are 10 eV.
+# The six original sphere centers/radii are retained for the V9 round-trip test.
+# export-beach replaces the geometry, domain, illumination plane and cache path.
+[run]
+batch_count = 300000
+rng_seed = 12345
+
+[run.batch]
+duration_s = 2.0
+
+[domain]
+box_min = [
+    0.0,
+    0.0,
+    0.0,
+]
+box_max = [
+    9.899494936611664e-05,
+    9.899494936611664e-05,
+    0.0003194672724026139,
+]
+periodic_axes = [
+    "x",
+    "y",
+]
+
+[particles.tracking]
+dt_s = 4.95e-13
+max_steps_per_particle = 400000
+
+[particles.tracking.events]
+retry_backend = "upper_panel_fourier"
+policy = "soft_discard"
+discard_count_grace = 1000
+discard_fraction_limit = 1e-06
+discard_charge_warning_c = 1e-14
+
+[particles.boundary]
+z_low = "open"
+z_high = "open"
+
+[particles.reservoir]
+inflow_model = "source_vdf"
+
+[[particles.species]]
+species_key = "ambient_electron"
+enabled = true
+charge_c = -1.602176634e-19
+mass_kg = 9.1093837139e-31
+
+[particles.species.distribution]
+number_density_cm3 = 5.0
+temperature_ev = 10.0
+drift_velocity_m_s = [
+    0.0,
+    0.0,
+    -400000.0,
+]
+
+[particles.species.sampling]
+target_macro_particles_per_batch = 2048
+
+[particles.species.charging]
+closure = "fixed_current"
+
+[particles.species.inflow]
+z_high = "reservoir"
+
+[[particles.species]]
+species_key = "ambient_proton"
+enabled = true
+charge_c = 1.602176634e-19
+mass_kg = 1.67262192369e-27
+
+[particles.species.distribution]
+number_density_cm3 = 5.0
+temperature_ev = 10.0
+drift_velocity_m_s = [
+    0.0,
+    0.0,
+    -400000.0,
+]
+
+[particles.species.sampling]
+target_macro_particles_per_batch = 2048
+
+[particles.species.charging]
+closure = "fixed_current"
+
+[particles.species.inflow]
+z_high = "reservoir"
+
+[[particles.species]]
+species_key = "photoelectron"
+enabled = true
+charge_c = -1.602176634e-19
+mass_kg = 9.1093837139e-31
+
+[particles.species.source]
+mode = "photo_raycast"
+emit_current_density_a_m2 = 4.5e-06
+deposit_opposite_charge_on_emit = true
+normal_drift_speed_m_s = 0.0
+inject_face = "z_high"
+pos_low = [
+    0.0,
+    0.0,
+    0.0003194672724026139,
+]
+pos_high = [
+    9.899494936611664e-05,
+    9.899494936611664e-05,
+    0.0003194672724026139,
+]
+ray_direction = [
+    0.0,
+    0.0,
+    -1.0,
+]
+
+[particles.species.sampling]
+rays_per_batch = 2048
+
+[particles.species.distribution]
+temperature_ev = 2.2
+
+[particles.species.charging]
+closure = "fixed_current"
+
+[fields]
+boundary = "periodic2"
+
+[fields.external]
+electric_v_m = [
+    0.0,
+    0.0,
+    0.0,
+]
+magnetic_t = [
+    0.0,
+    0.0,
+    0.0,
+]
+
+[fields.solver]
+method = "fmm"
+
+[fields.periodic]
+image_layers = 1
+ewald_layers = 4
+cache_dir = ".beach_cache/periodic2"
+generation_tolerance = 1e-08
+lower_boundary_model = "e_top_from_sheath"
+backend = "cached_kneq0"
+
+[fields.periodic.upper_fourier]
+switch_height = "auto"
+
+[sheath]
+closure = "zero_current"
+
+[sheath.zhao]
+upstream_field_floor_v_m = 2.0e-3
+branch = "auto"
+
+[sheath.species]
+electron = "ambient_electron"
+ion = "ambient_proton"
+photoelectron = "photoelectron"
+
+[sheath.photoelectrons]
+solar_elevation_deg = 90.0
+ref_density_m3 = 113180084.81417523
+
+[sheath.coupling]
+outflow_refresh_batches = 50
+include_reflected_electrons = true
+
+[output]
+enabled = true
+dir = "work/latest"
+
+[output.diagnostics]
+charge_rel_change_threshold = 1e-08
+
+[output.final]
+mesh_potential = true
+
+[output.history]
+potential = true
+stride_batches = 50
+
+[output.checkpoint]
+stride_batches = 500
+
+[[mesh.parts]]
+kind = "plane"
+enabled = true
+surface_model = "insulator"
+surface_side = "normal_plus"
+size_x = 9.899494936611664e-05
+size_y = 9.899494936611664e-05
+nx = 40
+ny = 40
+center = [
+    4.949747468305832e-05,
+    4.949747468305832e-05,
+    1.979898987322333e-06,
+]
+
+[[mesh.parts]]
+kind = "sphere"
+enabled = true
+surface_model = "insulator"
+surface_side = "outward_closed"
+radius = 3.5e-05
+center = [
+    2.474873734152916e-05,
+    2.474873734152916e-05,
+    3.6979898987322335e-05,
+]
+tessellation = "icosphere"
+subdivisions = 3
+
+[[mesh.parts]]
+kind = "sphere"
+enabled = true
+surface_model = "insulator"
+surface_side = "outward_closed"
+radius = 3.5e-05
+center = [
+    7.424621202458748e-05,
+    7.424621202458748e-05,
+    3.6979898987322335e-05,
+]
+tessellation = "icosphere"
+subdivisions = 3
+
+[[mesh.parts]]
+kind = "sphere"
+enabled = true
+surface_model = "insulator"
+surface_side = "outward_closed"
+radius = 3.5e-05
+center = [
+    7.424621202458748e-05,
+    2.474873734152916e-05,
+    8.647737367038064e-05,
+]
+tessellation = "icosphere"
+subdivisions = 3
+
+[[mesh.parts]]
+kind = "sphere"
+enabled = true
+surface_model = "insulator"
+surface_side = "outward_closed"
+radius = 3.5e-05
+center = [
+    2.474873734152916e-05,
+    7.424621202458748e-05,
+    8.647737367038064e-05,
+]
+tessellation = "icosphere"
+subdivisions = 3
+
+[[mesh.parts]]
+kind = "sphere"
+enabled = true
+surface_model = "insulator"
+surface_side = "outward_closed"
+radius = 3.5e-05
+center = [
+    2.474873734152916e-05,
+    2.474873734152916e-05,
+    0.00013597484835343895,
+]
+tessellation = "icosphere"
+subdivisions = 3
+
+[[mesh.parts]]
+kind = "sphere"
+enabled = true
+surface_model = "insulator"
+surface_side = "outward_closed"
+radius = 3.5e-05
+center = [
+    7.424621202458748e-05,
+    7.424621202458748e-05,
+    0.00013597484835343895,
+]
+tessellation = "icosphere"
+subdivisions = 3

@@ -3,11 +3,14 @@
 球形粒子を 3 次元 DEM で堆積させ、BEACH の帯電計算へ不規則配置を渡すための
 シミュレーターです。開発範囲と物理モデルは [PLAN.md](PLAN.md) にまとめています。
 
-現在は **段階 1 の接触中核** を実装しています。Hertz／線形法線力、粘性、
-接線ばねと Coulomb 摩擦、床、x/y 周期境界、3D セル探索を使って球を運動させ、
-粒子・接点を CSV に出力できます。自由落下の既存入力も使えます。
-転がり抵抗、付着、粒子生成・堆積の制御、BEACH への変換は後続段階です。
-斜め衝突の検証は全滑りの極限までで、Maw の全領域との比較は残っています。
+Hertz／線形接触、Coulomb 摩擦、EPSD 転がり抵抗、一定引き剥がし力／JKR 付着、
+床、x/y 周期境界を持ちます。雨降り、一括沈降、沈降後の付着有効化から配置を生成し、
+粒子・接点 CSV、途中の binary snapshot、再開用 checkpoint を出力します。
+Python 層で高さ別の充填率・配位数と 3D 図を作り、BEACH の球・床メッシュへ変換できます。
+段階 4 まで実装・検証済みです。内部充填率 0.493 の 80 球配置と、BEACH の検査を通した
+94,560 panel の case を [validation/stage4/lunar80/](validation/stage4/lunar80/) に保存しています。
+各段階の完了基準と範囲は [PLAN.md](PLAN.md)、数値・許容誤差は
+[検証記録](docs/validation-stage4.md) を参照してください。
 
 ## ビルドと実行
 
@@ -19,7 +22,7 @@ fpm build --profile release
 fpm run --profile release -- examples/free_fall.toml
 ```
 
-`pem3d CONFIG.toml` が実行形式です。例では 2 粒子を月面重力下で 0.01 s 積分し、
+Fortran 単体は `pem3d-sim CONFIG.toml` です。例では 2 粒子を月面重力下で 0.01 s 積分し、
 `examples/particles.csv` に書き出します。初期高さ 0.5 mm、初速度 0 の粒子は、
 最終高さ 0.419 mm、鉛直速度 −0.0162 m/s になります。
 
@@ -39,19 +42,52 @@ fpm run --profile release -- examples/periodic_floor.toml
 出力の相対パスは TOML ファイルのディレクトリを基準にします。
 親ディレクトリは事前に作成し、同名の出力ファイルは再実行時に上書きされます。
 
+## 堆積と BEACH への出力
+
+Python 3.11 以降と NumPy が必要です。描画には matplotlib を追加します。
+Fortran 実行ファイルと Python CLI は別々にインストールします。
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e '.[plot]'
+fpm install --profile release --prefix .venv
+mkdir -p work/lunar80
+cp examples/lunar80.toml work/lunar80/pem3d.toml
+.venv/bin/pem3d run work/lunar80/pem3d.toml --executable .venv/bin/pem3d-sim
+.venv/bin/pem3d analyse work/lunar80/particles.csv \
+  --config work/lunar80/pem3d.toml --contacts work/lunar80/contacts.csv \
+  --output work/lunar80/analysis --plot
+.venv/bin/pem3d export-beach work/lunar80/particles.csv \
+  --config work/lunar80/pem3d.toml --contacts work/lunar80/contacts.csv \
+  --template examples/beach-regolith3-template.toml --output work/lunar80/beach.toml
+```
+
+`summary.json` の `status="converged"` は、全粒子の投入後、運動エネルギー・残留力・
+最大食い込みの条件を指定回数連続で満たしたことを表します。`max_steps` は未収束です。
+同梱の堆積例は、予備沈降後に付着を有効化し、最終静止を厳しい閾値で別に判定します。
+テンプレートなしの `export-beach` は形状断片を出力します。テンプレートを指定すると
+プラズマ条件を引き継いだ完全な case を出力します。実行前に `beachx lint beach.toml` を通します。
+堆積条件・再開は [docs/deposition.md](docs/deposition.md)、BEACH 接続は
+[docs/beach-export.md](docs/beach-export.md) を参照してください。
+
 ## テスト
 
 ```bash
 fpm test
 fpm run --runner "python3 tools/check_cli.py"
+.venv/bin/python -m unittest discover -s test/python -v
 ```
 
 `fpm test` は自由落下、正面・斜め衝突、斜面運動、減衰振動、接線履歴、周期境界、
-セル探索と総当たりの一致、TOML を検証します。物理比較の対象と合格基準は
+セル探索と総当たりの一致、JKR の履歴、EPSD の静止、TOML を検証します。
+Maw の固着・部分滑りの比較は `contact.tangential="mdr"` で行います。
+単一ばね `mindlin` のモデル誤差は [数値モデル](docs/numerics.md) に記載しています。
+初期実装の物理比較の対象と合格基準は
 [段階 1 の検証記録](docs/validation-stage1.md) にまとめています。
 CLI テストは Python 3.8 以降の標準ライブラリだけで、実際の実行ファイルからの
 CSV 出力、入力ファイル相対のパス、失敗時の終了コードなどを一時ディレクトリで検証します。
 GitHub Actions には debug / release の両方で同じチェックを登録しています。
+最新のクリーンビルドでは、各 profile の Fortran 7 本・CLI 21 件と Python 9 件が合格しています。
 
 KUDPC ではログインノードでテストを実行せず、利用可能なキューを確認して
 `tssrun` または batch を使います。確認コマンドは検証記録に記載しています。
@@ -60,8 +96,9 @@ KUDPC ではログインノードでテストを実行せず、利用可能な�
 
 - `src/`: 入力、粒子状態、セル法、接触履歴・力、境界、積分器、CSV 出力。
 - `app/pem3d.f90`: 実行ファイルの入口。
-- `test/`, `tools/check_cli.py`: Fortran と CLI の検証。
-- `examples/`: 小規模な入力例。
+- `python/pem3d/`: 読み込み、充填統計、描画、BEACH 変換。
+- `test/`, `tools/check_cli.py`: Fortran、CLI、Python の検証。
+- `examples/`: 自由落下、衝突、堆積、BEACH テンプレート。
 
 MIT ライセンスです。接触則の移植元は高橋さんの
 `Takahashi 2D DEM/src/dem_valid.f90` で、

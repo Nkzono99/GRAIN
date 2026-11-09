@@ -1,0 +1,130 @@
+import csv
+from pathlib import Path
+import struct
+import tempfile
+import tomllib
+import unittest
+
+import numpy as np
+
+from pem3d.io import Packing, read_particles, read_contacts, read_snapshot
+from pem3d.analysis import height_profile, overlap_metrics, coordination, vertical_exposure
+from pem3d.export import export_beach, dumps_toml
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def packing(x, radii):
+    return Packing(np.arange(1, len(radii)+1), x, radii, np.zeros((len(radii), 3)), np.zeros((len(radii), 3)))
+
+
+class Products(unittest.TestCase):
+    def test_exact_sphere_slice_volumes(self):
+        p = packing([[2, 2, 1]], [1])
+        profile = height_profile(p, [4, 4, 0], [0, 1, 2])
+        np.testing.assert_allclose(profile["solid_fraction"], [np.pi/24, np.pi/24], rtol=1e-14)
+        full = height_profile(p, [4, 4, 0], [-1, 3])
+        self.assertAlmostEqual(float(full["solid_fraction"][0]), np.pi/48)
+
+    def test_periodic_overlap_and_uniform_shrink(self):
+        p = packing([[0.5001, 2, 0.9999], [4.5002, 2, 0.9999]], [1, 1])
+        config = {"domain": {"lengths": [6, 6, 0], "periodic_axes": ["x", "y"], "floor_offset": 0}}
+        maximum, scale = overlap_metrics(p, np.array([6, 6, 0]), np.array([True, True, False]), 0)
+        self.assertAlmostEqual(maximum, 0.0001)
+        self.assertAlmostEqual(scale, 0.9999)
+        geometry, receipt = export_beach(p, config)
+        radius = np.array([part["radius"] for part in geometry["mesh"]["parts"][1:]])
+        shrink = packing(p.position, radius)
+        maximum, _ = overlap_metrics(shrink, np.array([6, 6, 0]), np.array([True, True, False]), 0)
+        self.assertEqual(maximum, 0)
+        self.assertTrue(0.9998 < receipt["radius_scale"] < 1)
+        self.assertEqual([x["beach_object_id"] for x in receipt["particles"]], [2, 3])
+
+    def test_large_overlap_rejected(self):
+        p = packing([[0, 0, 0.98]], [1])
+        config = {"domain": {"lengths": [6, 6, 0], "periodic_axes": ["x", "y"]}}
+        with self.assertRaisesRegex(ValueError, "settle"):
+            export_beach(p, config)
+
+    def test_v9_regolith3_round_trip(self):
+        with (ROOT/"examples/beach-regolith3-template.toml").open("rb") as stream:
+            template = tomllib.load(stream)
+        spheres = [part for part in template["mesh"]["parts"] if part["kind"] == "sphere"]
+        p = packing([part["center"] for part in spheres], [part["radius"] for part in spheres])
+        floor = template["mesh"]["parts"][0]["center"][2]
+        lengths = template["domain"]["box_max"][:2]+[0]
+        config = {"domain": {"lengths": lengths, "periodic_axes": ["x", "y"], "floor_offset": floor}}
+        # Go through PEM3D's public CSV reader as required by V9.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/"particles.csv"
+            with path.open("w", newline="") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(["id", "x", "y", "z", "r", "vx", "vy", "vz", "wx", "wy", "wz"])
+                writer.writerows([int(pid), *x, r, 0, 0, 0, 0, 0, 0] for pid, x, r in zip(p.ids, p.position, p.radius))
+            case, receipt = export_beach(read_particles(path), config, template, overlap="keep")
+        parsed = tomllib.loads(dumps_toml(case))
+        for original, converted in zip(spheres, parsed["mesh"]["parts"][1:]):
+            self.assertEqual(converted["center"], original["center"])
+            self.assertEqual(converted["radius"], original["radius"])
+        self.assertEqual(receipt["radius_scale"], 1)
+        self.assertEqual(parsed["fields"]["boundary"], "periodic2")
+        self.assertEqual(parsed["particles"]["species"][1]["distribution"]["temperature_ev"], 10)
+        photo = parsed["particles"]["species"][2]["source"]
+        self.assertEqual(photo["pos_high"], parsed["domain"]["box_max"])
+        self.assertEqual(photo["pos_low"][2], parsed["domain"]["box_max"][2])
+        template["run"]["restart"] = {"file": "old-geometry.bin"}
+        with self.assertRaisesRegex(ValueError, "restart"):
+            export_beach(p, config, template, overlap="keep")
+
+    def test_coordination_excludes_floor_and_counts_pair_twice(self):
+        p = packing([[0, 0, 1], [0, 0, 3], [0, 0, 5]], [1, 1, 1])
+        contacts = {"i": [1, 1, 2], "j": [0, 2, 3], "sx": [0]*3, "sy": [0]*3, "sz": [0]*3}
+        np.testing.assert_array_equal(coordination(p, contacts), [1, 2, 1])
+        contacts["j"][2] = 7
+        with self.assertRaises(ValueError):
+            coordination(p, contacts)
+        contacts["i"][2], contacts["j"][2] = 3, 2
+        with self.assertRaises(ValueError):
+            coordination(p, contacts)
+
+    def test_vertical_exposure_handles_periodic_shadow(self):
+        p = packing([[0.1, 2, 1], [6.1, 2, 3]], [1, 1])
+        visibility = vertical_exposure(p, np.array([6, 6, 0]), np.array([True, True, False]))
+        np.testing.assert_array_equal(visibility, [0, 1])
+
+    def test_snapshot_both_endiannesses_and_truncation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/"snapshot.bin"
+            for endian in ("<", ">"):
+                data = b"PEM3DSNP0001"+struct.pack(endian+"iiqd", 0x01020304, 1, 12, 0.12)
+                data += struct.pack(endian+"i10d", 3, 0.01, 1, 2, 3, 4, 5, 6, 7, 8, 9)
+                path.write_bytes(data)
+                p, step, time = read_snapshot(path)
+                self.assertEqual(step, 12)
+                self.assertEqual(time, 0.12)
+                np.testing.assert_array_equal(p.position, [[1, 2, 3]])
+                np.testing.assert_array_equal(p.velocity, [[4, 5, 6]])
+                np.testing.assert_array_equal(p.omega, [[7, 8, 9]])
+                path.write_bytes(data[:-1])
+                with self.assertRaises(ValueError):
+                    read_snapshot(path)
+
+    def test_empty_contact_csv(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/"contacts.csv"
+            path.write_text("i,j,sx,sy,sz,nx,ny,nz,overlap,fn,ftx,fty,ftz\n")
+            self.assertEqual(len(read_contacts(path)["i"]), 0)
+
+    def test_invalid_particle_ids_and_finite_values(self):
+        with self.assertRaises(ValueError):
+            packing([[0, 0, float("nan")]], [1])
+        with self.assertRaises(ValueError):
+            Packing([1, 1], np.zeros((2, 3)), [1, 1], np.zeros((2, 3)), np.zeros((2, 3)))
+        for ids in ([1.5], [True], [2**64-1], 1):
+            with self.subTest(ids=ids), self.assertRaises(ValueError):
+                Packing(ids, np.zeros((1, 3)), [1], np.zeros((1, 3)), np.zeros((1, 3)))
+
+
+if __name__ == "__main__":
+    unittest.main()
