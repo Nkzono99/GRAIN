@@ -6,6 +6,8 @@
 Hertz／線形接触、Coulomb 摩擦、EPSD 転がり抵抗、一定引き剥がし力／JKR 付着、
 床、x/y 周期境界を持ちます。雨降り、一括沈降、沈降後の付着有効化から配置を生成し、
 粒子・接点 CSV、途中の binary snapshot、再開用 checkpoint を出力します。
+内部形状は中心と半径で表す真球です。姿勢も単位クォータニオンで積分・保存し、
+再開時に復元します。保存規約・初期姿勢の指定は [粒子の姿勢](docs/orientation.md) を参照してください。
 Python 層で高さ別の充填率・配位数と 3D 図を作り、BEACH の球・床メッシュへ変換できます。
 段階 4 まで実装・検証済みです。内部充填率 0.493 の 80 球配置と、BEACH の検査を通した
 94,560 panel の case を [validation/stage4/lunar80/](validation/stage4/lunar80/) に保存しています。
@@ -75,6 +77,9 @@ cp examples/lunar80.toml work/lunar80/pem3d.toml
 既定の `truncate` は範囲内の条件付き分布を使います。実測ヒストグラムの指定と
 TOML の例は [半径分布の設定](docs/radius-distributions.md) を参照してください。
 
+採用した80球を3D図・MP4/GIF・回転や時刻選択ができるHTMLで表示する手順と、
+実際の計算条件は [80球の可視化](docs/lunar80-visualization.md) にまとめています。
+
 ## テスト
 
 ```bash
@@ -93,8 +98,9 @@ CLI テストは Python 3.8 以降の標準ライブラリだけで、実際の�
 CSV 出力、入力ファイル相対のパス、失敗時の終了コード、半径分布の生成頻度と境界処理、
 各分布の途中再開などを一時ディレクトリで検証します。
 GitHub Actions には debug / release の両方で同じチェックを登録しています。
-半径分布の追加後、各 profile の Fortran 7 本・CLI 28 件と Python 9 件が合格しています。
-[半径分布の検証記録](docs/validation-radius-distributions.md) に条件と実行ログを保存しています。
+半径分布の検証条件は [検証記録](docs/validation-radius-distributions.md)、
+姿勢の積分・保存・再開と可視化の検証は [粒子の姿勢](docs/orientation.md) にまとめています。
+姿勢追加後の debug / release は Fortran 7本・CLI 31件、Python は18件が合格しています。
 
 KUDPC ではログインノードでテストを実行せず、利用可能なキューを確認して
 `tssrun` または batch を使います。確認コマンドは検証記録に記載しています。

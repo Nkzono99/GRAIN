@@ -45,7 +45,7 @@ program pem3d
     call initialize_deposition(config%deposition,config%domain,config%radius,config%density,particles,deposition)
   else
     call initialize_particles(particles, config%radius, config%density, &
-      config%positions, config%velocities, config%angular_velocities)
+      config%positions, config%velocities, config%angular_velocities, config%orientations)
     call set_radii(particles,config%radii,config%density)
   end if
   completed = 0
@@ -150,7 +150,7 @@ program pem3d
     if (stat /= 0) call fail('Cannot close diagnostics: '//trim(message))
   end if
   if (any(.not. ieee_is_finite(particles%position)) .or. any(.not. ieee_is_finite(particles%velocity)) .or. &
-    any(.not. ieee_is_finite(particles%omega))) then
+    any(.not. ieee_is_finite(particles%omega)) .or. any(.not. ieee_is_finite(particles%orientation))) then
     call fail('Non-finite final state; check input magnitudes and run duration.')
   end if
   if (len(config%checkpoint_file) > 0) then

@@ -2,6 +2,7 @@
 module pem3d_integrator
   use pem3d_kinds, only: dp
   use pem3d_particles, only: particles_t
+  use pem3d_orientation, only: advance_orientation
   use pem3d_domain, only: domain_t, wrap_particles
   use pem3d_contacts, only: contacts_t
   use pem3d_contact_force, only: contact_model_t, update_forces
@@ -26,8 +27,12 @@ contains
   subroutine drift(particles, dt)
     type(particles_t), intent(inout) :: particles
     real(dp), intent(in) :: dt
+    integer :: i
 
     particles%position = particles%position + dt * particles%velocity
+    do i = 1, size(particles%id)
+      call advance_orientation(particles%orientation(:,i),particles%omega(:,i),dt)
+    end do
   end subroutine drift
 
   ! Kick-drift-kick (velocity Verlet). Returned velocities are at the same

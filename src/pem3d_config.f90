@@ -7,6 +7,7 @@ module pem3d_config
   use pem3d_adhesion, only: jkr_gap
   use pem3d_deposition, only: deposition_t
   use pem3d_vectors, only: norm
+  use pem3d_orientation, only: valid_orientation
   use tomlf, only: toml_table, toml_array, toml_key, toml_error, toml_parse, toml_serialize, get_value, toml_len => len
   implicit none
   private
@@ -21,6 +22,7 @@ module pem3d_config
     type(deposition_t) :: deposition
     real(dp) :: radius = 0.0_dp, density = 0.0_dp
     real(dp), allocatable :: positions(:, :), velocities(:, :), angular_velocities(:, :)
+    real(dp), allocatable :: orientations(:, :)
     real(dp), allocatable :: radii(:)
     character(len=:), allocatable :: particles_file
     character(len=:), allocatable :: contacts_file
@@ -93,7 +95,7 @@ contains
     character(len=:), allocatable, intent(out) :: error
     type(toml_table), pointer :: section
     integer(i64) :: steps
-    integer :: stat, n
+    integer :: stat, n, i
 
     call check_keys(table, [character(len=16) :: 'run', 'domain', 'particles', 'output', &
       'material', 'contact', 'rolling', 'adhesion', 'deposition', 'checkpoint'], '', error)
@@ -148,7 +150,7 @@ contains
     if (allocated(error)) return
     call check_keys(section, [character(len=20) :: 'radius', 'density', 'positions', &
       'velocities', 'angular_velocities', 'radii', 'count', 'distribution', 'radius_min', 'radius_max', &
-      'log_sigma', 'radius_std', 'bounds_mode', 'radius_edges', 'radius_weights'], 'particles.', error)
+      'log_sigma', 'radius_std', 'bounds_mode', 'radius_edges', 'radius_weights', 'orientations'], 'particles.', error)
     call read_real(section, 'radius', 'particles.radius', config%radius, error)
     call read_real(section, 'density', 'particles.density', config%density, error)
     if (allocated(error)) return
@@ -160,6 +162,7 @@ contains
       call read_particle_source(section,config,error)
       if (allocated(error)) return
       allocate(config%positions(3,0),config%velocities(3,0),config%angular_velocities(3,0),config%radii(0))
+      allocate(config%orientations(4,0))
     else
     if (section%has_key('count') .or. section%has_key('distribution') .or. section%has_key('radius_min') .or. &
         section%has_key('radius_max') .or. section%has_key('log_sigma') .or. section%has_key('radius_std') .or. &
@@ -192,6 +195,24 @@ contains
       end if
     else
       allocate(config%angular_velocities(3, n), source=0.0_dp)
+    end if
+    if (section%has_key('orientations')) then
+      call read_matrix(section, 'orientations', config%orientations, error, components=4)
+      if (allocated(error)) return
+      if (size(config%orientations,2) /= n) then
+        error = 'particles.orientations must have one quaternion per position.'
+        return
+      end if
+      do i=1,n
+        if (.not. valid_orientation(config%orientations(:,i))) then
+          error = 'particles.orientations must contain unit quaternions [qw,qx,qy,qz] (norm-squared tolerance 1e-10).'
+          return
+        end if
+        config%orientations(:,i) = config%orientations(:,i)/norm2(config%orientations(:,i))
+      end do
+    else
+      allocate(config%orientations(4,n), source=0.0_dp)
+      config%orientations(1,:) = 1.0_dp
     end if
     end if
 
@@ -361,7 +382,7 @@ contains
     integer :: stat
     if (allocated(error)) return
     if (section%has_key('positions') .or. section%has_key('velocities') .or. section%has_key('angular_velocities') &
-        .or. section%has_key('radii')) then
+        .or. section%has_key('radii') .or. section%has_key('orientations')) then
       error = 'Generated deposition cannot also specify explicit particle arrays.'
       return
     end if
@@ -905,15 +926,17 @@ contains
   subroutine array_vector(array, context, vector, error)
     type(toml_array), intent(inout) :: array
     character(len=*), intent(in) :: context
-    real(dp), intent(out) :: vector(3)
+    real(dp), intent(out) :: vector(:)
     character(len=:), allocatable, intent(inout) :: error
     integer :: i, stat
+    character(len=16) :: count_text
 
-    if (toml_len(array) /= 3) then
-      error = context//' must contain exactly three numbers.'
+    if (toml_len(array) /= size(vector)) then
+      write(count_text,'(i0)') size(vector)
+      error = context//' must contain exactly '//trim(count_text)//' numbers.'
       return
     end if
-    do i = 1, 3
+    do i = 1, size(vector)
       call get_value(array, i, vector(i), stat=stat)
       if (stat /= 0) then
         error = context//' must contain only numbers.'
@@ -926,19 +949,22 @@ contains
     end do
   end subroutine array_vector
 
-  subroutine read_matrix(table, key, matrix, error)
+  subroutine read_matrix(table, key, matrix, error, components)
     type(toml_table), intent(inout) :: table
     character(len=*), intent(in) :: key
     real(dp), allocatable, intent(out) :: matrix(:, :)
     character(len=:), allocatable, intent(inout) :: error
+    integer, optional, intent(in) :: components
     type(toml_array), pointer :: array, row
-    integer :: stat, i, n
+    integer :: stat, i, n, width
     character(len=32) :: index_text
 
     if (allocated(error)) return
+    width = 3
+    if (present(components)) width = components
     call get_value(table, key, array, requested=.false., stat=stat)
     if (stat /= 0 .or. .not. associated(array)) then
-      error = 'particles.'//key//' must be an array of three-component vectors.'
+      error = 'particles.'//key//' must be an array of vectors.'
       return
     end if
     n = toml_len(array)
@@ -946,11 +972,11 @@ contains
       error = 'particles.'//key//' must not be empty.'
       return
     end if
-    allocate(matrix(3, n))
+    allocate(matrix(width, n))
     do i = 1, n
       call get_value(array, i, row, stat=stat)
       if (stat /= 0 .or. .not. associated(row)) then
-        error = 'particles.'//key//' must be an array of three-component vectors.'
+        error = 'particles.'//key//' must be an array of vectors.'
         return
       end if
       write(index_text, '(i0)') i

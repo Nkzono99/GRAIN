@@ -24,6 +24,7 @@ program test_config
   call close_to(config%positions(3, 2), 0.0007_dp, 0.0_dp, 'particle/axis order')
   call check(all(abs(config%velocities) <= tiny(1.0_dp)), 'default velocities')
   call check(all(abs(config%angular_velocities) <= tiny(1.0_dp)), 'default angular velocities')
+  call check(all(abs(config%orientations(1,:)-1.0_dp) <= tiny(1.0_dp)), 'default identity orientations')
   call check(config%particles_file == 'particles.csv', 'default output filename')
 
   call parse_config(valid//'velocities = [[1,2,3], [4,5,6]]'//nl &
@@ -35,6 +36,16 @@ program test_config
   call close_to(config%angular_velocities(3, 1), -3.0_dp, 0.0_dp, 'angular velocity array')
   call close_to(config%domain%gravity(1), 1.0_dp, 0.0_dp, 'integer-valued gravity array')
   call check(config%particles_file == 'custom.csv', 'output override')
+
+  call parse_config(valid//'orientations = [[0.5,0.5,0.5,0.5],[-1,0,0,0]]',config,error)
+  call success()
+  call close_to(config%orientations(4,1),0.5_dp,0.0_dp,'quaternion component order')
+  call close_to(config%orientations(1,2),-1.0_dp,0.0_dp,'negative quaternion sign is retained')
+  call reject(valid//'orientations = [[0,0,0,0],[1,0,0,0]]','unit quaternions')
+  call reject(valid//'orientations = [[2,0,0,0],[1,0,0,0]]','unit quaternions')
+  call reject(valid//'orientations = [[1,0,0]]','particles.orientations')
+  call reject(valid//'orientations = [[1,0,0,0]]','one quaternion')
+  call reject(valid//'orientations = [[nan,0,0,0],[1,0,0,0]]','finite')
 
   call parse_config(replace(valid, 'steps = 1000', 'steps = 0'), config, error)
   call success()

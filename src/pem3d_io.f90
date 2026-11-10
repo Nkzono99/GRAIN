@@ -43,12 +43,12 @@ contains
       error = 'Cannot open output '//filename//': '//trim(message)
       return
     end if
-    write(unit, '(a)', iostat=stat, iomsg=message) 'id,x,y,z,r,vx,vy,vz,wx,wy,wz'
+    write(unit, '(a)', iostat=stat, iomsg=message) 'id,x,y,z,r,vx,vy,vz,wx,wy,wz,qw,qx,qy,qz'
     do i = 1, size(particles%id)
       if (stat /= 0) exit
-      write(unit, '(i0,10(",",es25.16e3))', iostat=stat, iomsg=message) &
+      write(unit, '(i0,14(",",es25.16e3))', iostat=stat, iomsg=message) &
         particles%id(i), particles%position(:, i), particles%radius(i), &
-        particles%velocity(:, i), particles%omega(:, i)
+        particles%velocity(:, i), particles%omega(:, i), particles%orientation(:,i)
     end do
     close(unit, iostat=close_stat, iomsg=close_message)
     if (stat /= 0) then

@@ -106,9 +106,47 @@ class Products(unittest.TestCase):
                 np.testing.assert_array_equal(p.position, [[1, 2, 3]])
                 np.testing.assert_array_equal(p.velocity, [[4, 5, 6]])
                 np.testing.assert_array_equal(p.omega, [[7, 8, 9]])
+                self.assertIsNone(p.orientation)
                 path.write_bytes(data[:-1])
                 with self.assertRaises(ValueError):
                     read_snapshot(path)
+
+    def test_snapshot_v2_orientations_and_corrupt_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/'snapshot.bin'
+            for endian in ('<', '>'):
+                data = b'PEM3DSNP0002'+struct.pack(endian+'iiqd', 0x01020304, 2, 12, .12)
+                data += struct.pack(endian+'2i20d', 1, 2, .01, .02, *range(18))
+                quaternions = [[.5, .5, .5, .5], [0., 0., -1., 0.]]
+                data += np.array(quaternions, dtype=endian+'f8').tobytes()
+                path.write_bytes(data)
+                p, step, time = read_snapshot(path)
+                np.testing.assert_array_equal(p.orientation, quaternions)
+                np.testing.assert_array_equal(p.position, [[0, 1, 2], [3, 4, 5]])
+                self.assertEqual((step, time), (12, .12))
+                for corrupt in (data[:-1], data+b'\0',
+                                data[:-8]+struct.pack(endian+'d', float('nan')),
+                                data[:-8]+struct.pack(endian+'d', 2.)):
+                    path.write_bytes(corrupt)
+                    with self.assertRaises(ValueError):
+                        read_snapshot(path)
+
+    def test_csv_orientation_and_legacy_products(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/'particles.csv'
+            header = 'id,x,y,z,r,vx,vy,vz,wx,wy,wz'
+            row = '1,0,0,1,1,0,0,0,0,0,1'
+            path.write_text(header+'\n'+row+'\n')
+            self.assertIsNone(read_particles(path).orientation)
+            path.write_text(header+',qw,qx,qy,qz\n'+row+',0.5,0.5,0.5,0.5\n')
+            np.testing.assert_array_equal(read_particles(path).orientation, [[.5]*4])
+            path.write_text(header+',qw\n'+row+',1\n')
+            with self.assertRaisesRegex(ValueError, 'Missing quaternion'):
+                read_particles(path)
+            for q in ('0,0,0,0', '1,1,0,0', 'nan,0,0,0'):
+                path.write_text(header+',qw,qx,qy,qz\n'+row+','+q+'\n')
+                with self.assertRaisesRegex(ValueError, 'unit quaternions'):
+                    read_particles(path)
 
     def test_empty_contact_csv(self):
         with tempfile.TemporaryDirectory() as directory:

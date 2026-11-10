@@ -13,11 +13,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 
 EXECUTABLE = Path(sys.argv.pop(1)).resolve()
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "free_fall.toml"
-HEADER = ["id", "x", "y", "z", "r", "vx", "vy", "vz", "wx", "wy", "wz"]
+HEADER = ["id", "x", "y", "z", "r", "vx", "vy", "vz", "wx", "wy", "wz", "qw", "qx", "qy", "qz"]
 
 
 class CommandLineTests(unittest.TestCase):
@@ -84,6 +85,11 @@ class CommandLineTests(unittest.TestCase):
                 self.assertAlmostEqual(float(row["v" + name]), expected_velocity, delta=1e-13)
                 self.assertEqual(float(row["w" + name]), spins[index][axis])
             self.assertTrue(all(math.isfinite(float(value)) for value in row.values()))
+            spin = math.sqrt(sum(w*w for w in spins[index]))
+            expected_q = ([math.cos(spin*time/2)] + [math.sin(spin*time/2)*w/spin for w in spins[index]]
+                          if spin else [1., 0., 0., 0.])
+            for key, expected in zip(("qw", "qx", "qy", "qz"), expected_q):
+                self.assertAlmostEqual(float(row[key]), expected, delta=2e-14)
         first = self.output.read_bytes()
         self.invoke(self.config)
         self.assertEqual(self.output.read_bytes(), first)
@@ -175,6 +181,8 @@ class CommandLineTests(unittest.TestCase):
 
     def test_checkpoint_preserves_contact_history(self):
         source = (EXAMPLE.parent / "periodic_floor.toml").read_text()
+        source = source.replace('[material]', 'orientations=[[0.5,0.5,0.5,0.5],[0,0,1,0]]\n'
+                                             'angular_velocities=[[1,2,3],[-3,-2,-1]]\n[material]')
         source += '\n[rolling]\nfriction=0.1\n[adhesion]\npull_off_force=1.7e-7\n'
         source = source.replace('normal = "hertz"', 'normal = "hertz"\ntangential = "mdr"')
         self.config.write_text(source)
@@ -214,12 +222,58 @@ class CommandLineTests(unittest.TestCase):
         self.assertLessEqual(summary["kinetic_energy_j"], 1e-20)
         self.assertLessEqual(summary["force_ratio"], 1e-3)
         snapshot = sorted(self.case.glob("snapshot-*.bin"))[-1].read_bytes()
-        self.assertEqual(snapshot[:12], b"PEM3DSNP0001")
+        self.assertEqual(snapshot[:12], b"PEM3DSNP0002")
         endian = "<" if snapshot[12:16] == b"\x04\x03\x02\x01" else ">"
         count, step, time = struct.unpack_from(endian+"iqd", snapshot, 16)
         self.assertEqual(count, 1)
         self.assertAlmostEqual(time, step*1e-7)
-        self.assertEqual(len(snapshot), 120)
+        self.assertEqual(len(snapshot), 152)
+
+    def test_initial_orientation_and_snapshot_csv_agree(self):
+        source = EXAMPLE.read_text().replace('[output]',
+            'orientations=[[0,1,0,0],[0.5,0.5,0.5,0.5]]\n[output]\n'
+            'snapshot_prefix="snapshot-"\nsnapshot_interval=1000')
+        self.config.write_text(source.replace('steps = 1000', 'steps = 0'))
+        self.invoke(self.config)
+        self.assertEqual([float(self.rows()[1][k]) for k in HEADER[-4:]], [0.5]*4)
+        self.config.write_text(source)
+        self.invoke(self.config)
+        snapshot = (self.case / 'snapshot-000000001000.bin').read_bytes()
+        self.assertEqual(snapshot[:12], b'PEM3DSNP0002')
+        endian = '<' if snapshot[12:16] == b'\x04\x03\x02\x01' else '>'
+        self.assertEqual(len(snapshot), 36+116*2)
+        quaternion = struct.unpack_from(endian+'8d', snapshot, 36+84*2)
+        for i, row in enumerate(self.rows()):
+            self.assertEqual([float(row[k]) for k in HEADER[-4:]], list(quaternion[4*i:4*i+4]))
+
+    def test_legacy_checkpoint_reports_missing_orientation(self):
+        source = EXAMPLE.read_text()+'\n[checkpoint]\nfile="state.bin"\n'
+        self.config.write_text(source)
+        self.invoke(self.config)
+        path = self.case / 'state.bin'
+        data = bytearray(path.read_bytes())
+        self.assertEqual(data[:12], b'PEM3DCK0004 ')
+        data[:12] = b'PEM3DCK0003 '
+        data[-8:] = struct.pack('=q', zlib.adler32(data[:-8]))
+        path.write_bytes(data)
+        self.config.write_text(source.replace('file="state.bin"', 'restart="state.bin"'))
+        self.assertIn('no particle orientations', self.invoke(self.config, success=False).stderr)
+
+    def test_checkpoint_rejects_invalid_orientation_even_with_valid_checksum(self):
+        source = EXAMPLE.read_text()+'\n[checkpoint]\nfile="state.bin"\n'
+        self.config.write_text(source)
+        self.invoke(self.config)
+        path = self.case / 'state.bin'
+        data = bytearray(path.read_bytes())
+        q = [float(self.rows()[1][k]) for k in HEADER[-4:]]
+        packed = struct.pack('=4d', *q)
+        self.assertEqual(data.count(packed), 1)
+        offset = data.index(packed)
+        data[offset:offset+32] = struct.pack('=4d', 0., 0., 0., 0.)
+        data[-8:] = struct.pack('=q', zlib.adler32(data[:-8]))
+        path.write_bytes(data)
+        self.config.write_text(source.replace('file="state.bin"', 'restart="state.bin"'))
+        self.assertIn('Invalid particle orientation', self.invoke(self.config, success=False).stderr)
 
     def test_rain_seed_and_restart(self):
         source = (EXAMPLE.parent / "lunar80.toml").read_text()

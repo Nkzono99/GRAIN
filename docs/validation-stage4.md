@@ -4,6 +4,10 @@
 [validation-stage1.md](validation-stage1.md) を参照してください。
 この記録は追加した接触モデル、堆積、Python products、BEACH 接続を扱います。
 全ての計算・描画・preflight は System B の計算ノードで実施しています。
+採用した80球の3D図・動画と、計算条件をまとめた説明は
+[80球の静止配置と可視化](lunar80-visualization.md) を参照してください。
+姿勢の積分・保存を追加した後の検証と、回転を表示する動画は
+[粒子の姿勢](orientation.md#検証) に記録しています。
 
 ## 自動試験
 

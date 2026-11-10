@@ -38,7 +38,7 @@
 
 | 項目 | 2D（dem_valid） | 3D（PEM3D） |
 |---|---|---|
-| 状態量 | x, z, 回転角 1 個 | x, y, z、角速度ベクトル ω（球なので姿勢は持たなくてよい） |
+| 状態量 | x, z, 回転角 1 個 | x, y, z、角速度ベクトル ω、姿勢の単位クォータニオン q（回転記録・可視化用） |
 | 接線の履歴 | スカラーのばね力を粒子 i の接触スロットに保存 | 接平面内の **3 次元ベクトル**。法線が回転したら接平面へ射影し直して回す（Luding 2008）。**粒子対 (i, j, 周期像) をキーにして保存する** |
 | 転がり抵抗 | 一定トルク型 | ベクトル。静止した充填を作るので、静止時に振動しない弾塑性ばね型（EPSD、Ai et al. 2011）を標準にする |
 | ねじり抵抗 | なし | 任意（既定は無効） |
@@ -112,7 +112,7 @@ V7 は既存の 3D DEM（LAMMPS の granular package など）で同じ条件を
 
 - **入力:** TOML（toml-f、BEACH と同じ）。2D の key-value 形式は引き継がない。節の案は `[run]`、`[domain]`（箱、周期軸、床）、`[particles]`（数、半径分布、密度）、`[material]`、`[contact]`、`[adhesion]`、`[deposition]`、`[output]`、`[checkpoint]`。
 - **出力:**
-  - 最終状態: `particles.csv`（id、x, y, z、r、速度、角速度）と `contacts.csv`（i、j、周期像のずれ、法線ベクトル、食い込み、法線力、接線力）。
+  - 最終状態: `particles.csv`（id、x, y, z、r、速度、角速度、姿勢 qw,qx,qy,qz）と `contacts.csv`（i、j、周期像のずれ、法線ベクトル、食い込み、法線力、接線力）。
   - 途中の snapshot は binary か HDF5 にする。
   - checkpoint（2D の仕組みを引き継ぐ）。
 - **Python（`python/pem3d/`）:** 読み込み、充填率と配位数の高さ分布、3D 表示、`pem3d export-beach`。

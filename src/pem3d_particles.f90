@@ -5,21 +5,24 @@ module pem3d_particles
   private
   public :: particles_t, initialize_particles, set_radii, append_particle
 
-  ! SI units. Spheres need angular velocity but no orientation state.
+  ! SI units; orientation is a scalar-first unit quaternion, body to world.
   type :: particles_t
     integer, allocatable :: id(:)
     integer(i64), allocatable :: image(:, :)
     real(dp), allocatable :: radius(:), mass(:), inertia(:)
     real(dp), allocatable :: position(:, :), velocity(:, :), omega(:, :)
+    real(dp), allocatable :: orientation(:, :)
     real(dp), allocatable :: force(:, :), torque(:, :)
   end type particles_t
 
 contains
 
-  ! Caller supplies validated arrays of shape (3, n), n >= 1.
-  subroutine initialize_particles(particles, radius, density, position, velocity, omega)
+  ! Caller supplies validated arrays of shape (3,n), n >= 1, and optionally
+  ! unit orientations of shape (4,n). Omitted orientations start at identity.
+  subroutine initialize_particles(particles, radius, density, position, velocity, omega, orientation)
     type(particles_t), intent(out) :: particles
     real(dp), intent(in) :: radius, density, position(:, :), velocity(:, :), omega(:, :)
+    real(dp), optional, intent(in) :: orientation(:, :)
     integer :: n, i
 
     n = size(position, 2)
@@ -32,6 +35,9 @@ contains
     particles%position = position
     particles%velocity = velocity
     particles%omega = omega
+    allocate(particles%orientation(4,n), source=0.0_dp)
+    particles%orientation(1,:) = 1.0_dp
+    if (present(orientation)) particles%orientation = orientation
     allocate(particles%force(3, n), particles%torque(3, n))
     particles%force = 0.0_dp
     particles%torque = 0.0_dp
@@ -63,6 +69,7 @@ contains
     radii(n+1) = radius
     call initialize_particles(next,radius,density,x,v,w)
     call set_radii(next,radii,density)
+    next%orientation(:,:n) = particles%orientation
     next%image(:,:n) = particles%image
     next%force(:,:n) = particles%force
     next%torque(:,:n) = particles%torque

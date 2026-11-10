@@ -12,6 +12,7 @@ license = {text = "MIT"}
 
 [project.optional-dependencies]
 plot = ["matplotlib>=3.7"]
+visualization = ["matplotlib>=3.7", "plotly>=5", "imageio-ffmpeg>=0.4"]
 
 [project.scripts]
 pem3d = "pem3d.cli:main"

@@ -5,12 +5,13 @@ module pem3d_checkpoint
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use pem3d_kinds, only: dp, i64
   use pem3d_particles, only: particles_t, initialize_particles
+  use pem3d_orientation, only: valid_orientation
   use pem3d_contacts, only: contacts_t, contact_t
   use pem3d_deposition, only: deposition_state_t
   implicit none
   private
   public :: write_checkpoint, read_checkpoint, write_snapshot
-  character(len=12), parameter :: magic = 'PEM3DCK0003'
+  character(len=12), parameter :: magic = 'PEM3DCK0004'
   interface
     function rename_file(old,new) bind(C,name='rename') result(stat)
       import c_char,c_int
@@ -40,7 +41,7 @@ contains
       return
     end if
     write(unit,iostat=stat,iomsg=message) magic,len(signature),signature,step,n,c%n,state, &
-      p%id,p%image,p%radius,p%mass,p%inertia,p%position,p%velocity,p%omega,p%force,p%torque,row
+      p%id,p%image,p%radius,p%mass,p%inertia,p%position,p%velocity,p%omega,p%orientation,p%force,p%torque,row
     do k=1,c%n
       if (stat /= 0) exit
       call write_contact(unit,c%item(k),stat)
@@ -88,6 +89,10 @@ contains
       if (checksum /= expected) exit
       read(unit,pos=1,iostat=stat) marker,length
       if (stat /= 0) exit
+      if (marker == 'PEM3DCK0003') then
+        error = 'Checkpoint v3 has no particle orientations; rerun from the initial input to record orientations.'
+        exit
+      end if
       if (marker /= magic .or. length /= len(signature)) exit
       allocate(character(len=length) :: saved_signature)
       read(unit,iostat=stat) saved_signature,step,n,c%n,state
@@ -102,7 +107,7 @@ contains
       call initialize_particles(p,1.0_dp,1.0_dp,zero,zero,zero)
       allocate(c%row(n+1),c%item(c%n))
       read(unit,iostat=stat) p%id,p%image,p%radius,p%mass,p%inertia,p%position,p%velocity,p%omega, &
-        p%force,p%torque,c%row
+        p%orientation,p%force,p%torque,c%row
       if (stat /= 0) exit
       do k=1,c%n
         call read_contact(unit,c%item(k),stat)
@@ -119,6 +124,10 @@ contains
       if (c%row(1) /= 1 .or. c%row(n+1) /= c%n+1) exit
       if (any(c%row(2:) < c%row(:n))) exit
       do i=1,n
+        if (.not. valid_orientation(p%orientation(:,i))) then
+          error = 'Invalid particle orientation in checkpoint.'
+          exit
+        end if
         do k=c%row(i),c%row(i+1)-1
           j = c%item(k)%j
           if (c%item(k)%i /= i .or. j < 0 .or. j > n .or. (j /= 0 .and. j <= i)) then
@@ -205,8 +214,8 @@ contains
       error = 'Cannot open snapshot: '//trim(message)
       return
     end if
-    write(unit,iostat=stat,iomsg=message) 'PEM3DSNP0001',int(z'01020304',int32),int(size(p%id),int32), &
-      step,step*dt,int(p%id,int32),p%radius,p%position,p%velocity,p%omega
+    write(unit,iostat=stat,iomsg=message) 'PEM3DSNP0002',int(z'01020304',int32),int(size(p%id),int32), &
+      step,step*dt,int(p%id,int32),p%radius,p%position,p%velocity,p%omega,p%orientation
     close(unit,iostat=close_stat)
     if (stat /= 0 .or. close_stat /= 0) error = 'Cannot write snapshot: '//trim(message)
   end subroutine

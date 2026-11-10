@@ -18,12 +18,14 @@
 | | `positions` | `[[x1,y1,z1], [x2,y2,z2], ...]` [m]。1 粒子以上 | 必須 |
 | | `velocities` | 各粒子の `[vx,vy,vz]` [m/s] | 全て 0 |
 | | `angular_velocities` | 各粒子の `[wx,wy,wz]` [rad/s] | 全て 0 |
+| | `orientations` | 各粒子の単位クォータニオン `[qw,qx,qy,qz]`、粒子座標系→空間座標系 | 全て `[1,0,0,0]` |
 | | `radii` | 明示配置での各粒子の半径 [m]。`positions` と同じ長さ | 共通 `radius` |
 | `[output]` | `particles_file` | 最終状態の CSV パス | `"particles.csv"` |
 | | `contacts_file` | 最終接点の CSV パス | 出力なし |
 
 `[run]` と `[particles]` が必須です。粒子数は `positions` の行数で決まり、
-速度・角速度を指定する場合は同じ行数が必要です。実数項目には整数リテラルも使えます。
+速度・角速度・姿勢を指定する場合は同じ行数が必要です。実数項目には整数リテラルも使えます。
+姿勢は `|sum(q*q)-1| <= 1e-10` を満たす必要があり、入力の丸め誤差だけを単位化します。
 NaN と ±Inf は受け付けません。`steps = 0` は初期状態をそのまま書き出します。
 床を指定しない場合、`z < 0` も自由空間の座標として有効です。
 
@@ -92,8 +94,9 @@ JKR の引き剥がし力は `1.5 π W R*` です。JKR は `normal="hertz"` と
 
 ## 堆積生成と停止
 
-`[deposition]` がある場合は `particles.positions/velocities/angular_velocities/radii` の代わりに
+`[deposition]` がある場合は `particles.positions/velocities/angular_velocities/orientations/radii` の代わりに
 `particles.count` を指定します。x/y 周期境界、水平の +z 床、鉛直下向きの重力が必要です。
+生成された粒子の初期姿勢は `[1,0,0,0]` です。雨降りの追加時にも、既存粒子の姿勢は保持します。
 
 | 節 | キー | 内容・単位 | 既定値 |
 |---|---|---|---|
@@ -139,12 +142,16 @@ JKR の引き剥がし力は `1.5 π W R*` です。JKR は `normal="hertz"` と
 | | `restart` | 既存 checkpoint を読むパス | 無効 |
 
 snapshot は `prefix` + 12 桁の step + `.bin`。Python の `read_snapshot` が
-`(Packing, step, time_s)` を返します。12 byte の `PEM3DSNP0001`、int32 の endian marker
+`(Packing, step, time_s)` を返します。12 byte の `PEM3DSNP0002`、int32 の endian marker
 `0x01020304`、int32 粒子数、int64 step、float64 時刻に続き、int32 ID、float64 の半径、
-位置・速度・角速度を格納します。各ベクトルは粒子ごとの xyz 順です。
+位置・速度・角速度・姿勢を配列ごとに格納します。各ベクトルは粒子ごとの xyz 順、
+姿勢は粒子ごとの qw,qx,qy,qz 順です。全長は `36 + 116*n` byte です。
+Python は旧 `PEM3DSNP0001`（`36 + 84*n` byte）も読みます。
+`Packing.orientation` は新形式では `(n,4)` の配列、旧形式では `None` です。
 snapshot は描画用で、接触履歴を含まないため再開には使いません。
 
-checkpoint は同じビルド環境用の native stream（現在 `PEM3DCK0003`）です。
+checkpoint は同じビルド環境用の native stream（現在 `PEM3DCK0004`）です。
+姿勢も保存・復元します。姿勢を含まない旧 v3 からの再開は拒否し、初期入力からの再実行を案内します。
 材料・境界・初期配置・堆積条件・dt を照合し、`run.steps`、出力先、checkpoint 設定のみ
 変更できます。`run.steps` は再開後の追加 step 数ではなく通算の上限です。
 Adler-32 による破損検出と、同じディレクトリの一時ファイルからの rename を使います。
@@ -155,10 +162,12 @@ Adler-32 による破損検出と、同じディレクトリの一時ファイ�
 1 行目がヘッダー、以降は初期入力順の粒子です。
 
 ```text
-id,x,y,z,r,vx,vy,vz,wx,wy,wz
+id,x,y,z,r,vx,vy,vz,wx,wy,wz,qw,qx,qy,qz
 ```
 
 `id` は 1 から始まる整数、座標と半径は m、速度は m/s、角速度は rad/s です。
+最後の4列は無次元の単位クォータニオンです。Python はこの4列を持たない旧 CSV も読み、
+その場合 `Packing.orientation=None` とします。4列の一部だけを持つ CSV は拒否します。
 浮動小数点値は倍精度を再読込できる桁数で書きます。
 全行は終了した step の `t = dt * completed_steps` の状態であり、速度と座標の時刻は一致します。
 時刻は標準出力にも表示します。周期軸の座標は箱内の値です。

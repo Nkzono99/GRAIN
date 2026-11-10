@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PEM3D | 沈降と静止配置</title>
+<style>
+:root{color-scheme:light;font-family:system-ui,-apple-system,"Noto Sans",sans-serif;color:#183047;background:#f1f5f9}
+*{box-sizing:border-box}body{margin:0}main{max-width:1500px;margin:auto;padding:28px}
+header{display:flex;justify-content:space-between;gap:20px;align-items:center}h1{font-size:26px;margin:0 0 8px;letter-spacing:.02em}
+p{line-height:1.7;margin:7px 0;color:#52677d}.badge{background:#dceee5;color:#24644b;padding:8px 14px;border-radius:25px;white-space:nowrap;font-weight:650}
+.workspace{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:20px;margin-top:20px}
+.card{background:white;border:1px solid #e1e8ef;border-radius:16px;box-shadow:0 4px 16px #18304708;overflow:hidden}
+#scene{height:650px;min-height:420px}.controls{padding:18px 22px;border-top:1px solid #e8eef4}
+.buttons{display:flex;gap:9px;flex-wrap:wrap;align-items:center}button{font:inherit;border:1px solid #cbd7e3;background:#fff;color:#203e58;border-radius:8px;padding:9px 13px;cursor:pointer}
+button:hover{background:#ecf3f9}button:focus-visible,input:focus-visible{outline:3px solid #5a9dd1;outline-offset:3px}
+#play{background:#215c7d;color:white;border-color:#215c7d;min-width:96px}input[type=range]{width:100%;accent-color:#215c7d;margin:18px 0 4px}
+.ends{display:flex;justify-content:space-between;font-size:12px;color:#697e91}.sidebar{padding:22px}h2{font-size:15px;margin:0 0 13px}
+.time{font-size:33px;font-weight:650;letter-spacing:-.03em}.phase{font-size:14px;margin:8px 0 24px;color:#315e7d}
+.metric{padding:13px 0;border-top:1px solid #edf1f5}.metric span{font-size:12px;color:#60778b;display:block}.metric strong{font-size:20px;font-variant-numeric:tabular-nums;font-weight:600}
+dl{font-size:13px;line-height:1.65;margin:8px 0}dt{color:#60778b}dd{margin:0 0 8px}summary{cursor:pointer;font-size:14px;font-weight:650;margin-top:20px}
+.note{font-size:12px;line-height:1.75;color:#657c90;margin-top:20px}.footer{font-size:13px;margin-top:16px}
+@media(max-width:950px){main{padding:16px}.workspace{grid-template-columns:1fr}.sidebar{display:grid;grid-template-columns:1fr 1fr;gap:0 20px}#scene{height:560px}header{align-items:flex-start}.badge{font-size:12px}h1{font-size:21px}}
+</style>
+<script>__PLOTLY_JS__</script>
+</head>
+<body>
+<main>
+<header><div><h1 id="heading">PEM3D · 沈降と静止配置</h1><p>重力下での予備沈降から、付着後の緩和まで。</p></div><span class="badge">保存座標から描画</span></header>
+<div class="workspace">
+<section class="card" aria-label="3次元表示">
+<div id="scene"></div>
+<div class="controls">
+<div class="buttons"><button id="play">▶ 再生</button><button id="first">初期状態</button><button id="adhesion">付着直前</button><button id="last">静止配置</button><button id="camera">視点を戻す</button><button id="download">PNGを保存</button></div>
+<label for="time" class="note">物理時刻を選択</label><input id="time" type="range" min="0" step="1" value="0" aria-label="物理時刻">
+<div class="ends"><span>0 ms · 初期配置</span><span id="last-time"></span></div>
+</div>
+</section>
+<aside class="card sidebar">
+<div><h2>表示中の状態</h2><div class="time" id="timestamp"></div><div class="phase" id="phase"></div></div>
+<div class="metric"><span>並進＋回転の運動エネルギー</span><strong id="energy"></strong></div>
+<div class="metric"><span>最大の力・トルク残差</span><strong id="residual"></strong></div>
+<div class="metric"><span>最大食い込み / 半径</span><strong id="overlap"></strong></div>
+<div class="metric"><span>静止後の内部充填率</span><strong id="fraction"></strong></div>
+<details open><summary>このケースの条件</summary><dl>
+<dt>粒子</dt><dd id="particle-spec"></dd>
+<dt>領域・重力</dt><dd id="domain-spec"></dd>
+<dt>接触・転がり</dt><dd id="contact-spec"></dd>
+<dt>付着</dt><dd id="adhesion-spec"></dd>
+<dt>時間刻み・乱数</dt><dd id="run-spec"></dd></dl></details>
+<p class="note">球の色は初期の中心高さです。同じ粒子の色を保っています。形状はDEMの半径・座標をそのまま使用しています。</p>
+<p class="note" id="orientation-note"></p>
+</aside>
+</div>
+<p class="footer">ドラッグで回転、ホイールで拡大。x/yの端は壁ではなく周期境界です。主セルだけを表示し、隣の周期像は描いていません。時間の再生は保存フレームを順に表示し、座標を補間していません。</p>
+</main>
+<script id="trajectory" type="application/json">__TRAJECTORY_JSON__</script>
+<script>
+"use strict";
+const data=JSON.parse(document.getElementById("trajectory").textContent);
+const config=data.config, rmin=Math.min(...data.radii), rmax=Math.max(...data.radii);
+document.getElementById("orientation-note").textContent=data.orientations?
+  "白い印は粒子に固定した +z、暗い印は +x です。保存した姿勢で球と一緒に回転します。":
+  "このデータには姿勢が記録されていないため、自転は表示していません。";
+document.getElementById("heading").textContent=`PEM3D · ${data.ids.length}球の沈降と静止配置`;
+document.getElementById("particle-spec").textContent=`${data.ids.length}球、半径${rmin===rmax?rmin.toFixed(2):rmin.toFixed(2)+"–"+rmax.toFixed(2)} µm、密度${config.particles.density} kg/m³`;
+document.getElementById("domain-spec").textContent=`${data.lengths[0]} × ${data.lengths[1]} µm、x/y周期境界。z=${data.floor} µmに水平床、上端開放。重力${Math.abs(config.domain.gravity[2])} m/s²`;
+document.getElementById("contact-spec").textContent=`${config.contact.normal} + ${config.contact.tangential||"mindlin"}、摩擦係数${config.contact.friction}。E=${config.material.young_modulus/1e6} MPa、ν=${config.material.poisson_ratio}、反発係数入力${config.contact.restitution}。${config.rolling.model}、μr=${config.rolling.friction}、減衰比${config.rolling.damping_ratio}`;
+document.getElementById("adhesion-spec").textContent=`${config.adhesion.model}、引張力 ${(config.adhesion.pull_off_force*1e6).toFixed(3)} µN。${data.switch.toFixed(1)} msで有効化`;
+document.getElementById("run-spec").textContent=`Δt = ${(config.run.dt*1e6).toPrecision(3)} µs、seed = ${config.deposition.seed}`;
+const last=data.times.length-1, nv=data.unit.length;
+const indices=[[],[],[]], intensity=[], hover=[];
+const initialHeights=data.positions[0].map(p=>p[2]);
+for(let p=0;p<data.ids.length;p++){
+  for(const f of data.faces)for(let k=0;k<3;k++)indices[k].push(p*nv+f[k]);
+  for(let j=0;j<nv;j++){intensity.push(initialHeights[p]);hover.push(`Particle ${data.ids[p]}<br>R = ${data.radii[p].toFixed(2)} µm`);}
+}
+function rotateBody(v,q){
+  const t=[2*(q[2]*v[2]-q[3]*v[1]),2*(q[3]*v[0]-q[1]*v[2]),2*(q[1]*v[1]-q[2]*v[0])];
+  return [v[0]+q[0]*t[0]+q[2]*t[2]-q[3]*t[1],v[1]+q[0]*t[1]+q[3]*t[0]-q[1]*t[2],
+          v[2]+q[0]*t[2]+q[1]*t[1]-q[2]*t[0]];
+}
+function coordinates(index,markerScale=1){
+  const xyz=[[],[],[]];
+  for(let p=0;p<data.ids.length;p++)for(const v of data.unit){
+    const u=data.orientations?rotateBody(v,data.orientations[index][p]):v;
+    for(let k=0;k<3;k++)xyz[k].push(data.positions[index][p][k]+markerScale*data.radii[p]*u[k]);
+  }
+  return xyz;
+}
+const xyz=coordinates(last), lx=data.lengths[0], ly=data.lengths[1], floor=data.floor;
+const margin=Math.max(...data.radii)*1.2;
+let top=floor;
+for(const positions of data.positions)for(let p=0;p<positions.length;p++)top=Math.max(top,positions[p][2]+data.radii[p]);
+const eye={x:1.45,y:-1.65,z:1.1};
+const axis=(title,range)=>({title:{text:title},range,backgroundcolor:"#f8fafc",gridcolor:"#e3eaf1",zeroline:false,ticksuffix:"",showspikes:false});
+const layout={margin:{l:10,r:10,t:10,b:10},paper_bgcolor:"white",font:{family:"system-ui, sans-serif",color:"#29445c"},
+  scene:{xaxis:axis("x [µm]",[-margin,lx+margin]),yaxis:axis("y [µm]",[-margin,ly+margin]),zaxis:axis("z [µm]",[floor,top+15]),
+    aspectmode:"data",camera:{eye,projection:{type:"orthographic"}},dragmode:"orbit",uirevision:"packing-camera"},showlegend:false};
+const traces=[
+  {type:"mesh3d",x:xyz[0],y:xyz[1],z:xyz[2],i:indices[0],j:indices[1],k:indices[2],intensity,
+   colorscale:"Viridis",cmin:Math.min(...initialHeights),cmax:Math.max(...initialHeights),
+   colorbar:{title:{text:"初期の高さ<br>[µm]"},thickness:14,len:.55},text:hover,hovertemplate:"%{text}<extra></extra>",
+   flatshading:false,lighting:{ambient:.55,diffuse:.8,specular:.18,roughness:.6,fresnel:.08},lightposition:{x:-300,y:-500,z:800}},
+  {type:"mesh3d",x:[0,lx,lx,0],y:[0,0,ly,ly],z:[floor,floor,floor,floor],i:[0,0],j:[1,2],k:[2,3],
+   color:"#dbe4ed",opacity:.65,hoverinfo:"skip",showscale:false},
+  {type:"scatter3d",mode:"lines",x:[0,lx,lx,0,0],y:[0,0,ly,ly,0],z:[floor,floor,floor,floor,floor],
+   line:{color:"#72889d",width:3,dash:"dash"},hoverinfo:"skip"}
+];
+if(data.orientations){
+  const patch=coordinates(last,1.001); // tiny rendering offset prevents coplanar flicker
+  for(const [axis,threshold,color] of [[2,.85,"#f5f7fa"],[0,.9,"#121a26"]]){
+    const selected=[[],[],[]];
+    for(let p=0;p<data.ids.length;p++)for(const f of data.faces){
+      const center=[0,1,2].map(k=>f.reduce((sum,j)=>sum+data.unit[j][k],0)/3);
+      if(center[axis]/Math.hypot(...center)>threshold)
+        for(let k=0;k<3;k++)selected[k].push(p*nv+f[k]);
+    }
+    traces.push({type:"mesh3d",x:patch[0],y:patch[1],z:patch[2],i:selected[0],j:selected[1],k:selected[2],
+                 color,hoverinfo:"skip",showscale:false,lighting:{ambient:.7,diffuse:.6}});
+  }
+}
+const chart=document.getElementById("scene"), slider=document.getElementById("time");
+slider.max=String(last);slider.value=String(last);
+document.getElementById("last-time").textContent=`${data.times[last].toFixed(1)} ms · 静止配置`;
+document.getElementById("fraction").textContent=data.statistics.bulk_solid_fraction.toFixed(4);
+let frame=last,desired=last,drawing=false,playing=false,playToken=0;
+function updateLabels(index){
+  const t=data.times[index], v=data.values[index];slider.value=String(index);
+  document.getElementById("timestamp").textContent=`${t.toFixed(1)} ms`;
+  document.getElementById("phase").textContent=index===last?"静止判定に合格":t<data.switch?"予備沈降 · 付着 OFF":"付着後の緩和 · 付着 ON";
+  document.getElementById("energy").textContent=v[0].toExponential(3)+" J";
+  document.getElementById("residual").textContent=v[1].toExponential(3);
+  document.getElementById("overlap").textContent=v[2].toExponential(3);
+}
+async function show(index){
+  desired=Math.max(0,Math.min(last,index));if(drawing)return;drawing=true;
+  try{while(frame!==desired){const next=desired,p=coordinates(next);
+    await Plotly.restyle(chart,{x:[p[0]],y:[p[1]],z:[p[2]]},[0]);
+    if(data.orientations){const m=coordinates(next,1.001);await Plotly.restyle(chart,{x:[m[0]],y:[m[1]],z:[m[2]]},[3,4]);}
+    frame=next;updateLabels(frame);}}
+  finally{drawing=false;}
+}
+function pause(){playing=false;playToken++;document.getElementById("play").textContent="▶ 再生";}
+async function tick(token){if(!playing||token!==playToken)return;if(frame>=last){pause();return;}await show(frame+1);setTimeout(()=>tick(token),40);}
+document.getElementById("play").onclick=async()=>{
+  if(playing){pause();return;}if(frame===last)await show(0);playing=true;const token=++playToken;
+  document.getElementById("play").textContent="Ⅱ 一時停止";tick(token);
+};
+slider.addEventListener("input",()=>{pause();show(Number(slider.value));});
+document.getElementById("first").onclick=()=>{pause();show(0);};
+document.getElementById("last").onclick=()=>{pause();show(last);};
+document.getElementById("adhesion").onclick=()=>{pause();let i=0;while(i<last&&data.times[i+1]<data.switch)i++;show(i);};
+document.getElementById("camera").onclick=()=>Plotly.relayout(chart,{"scene.camera":{eye,projection:{type:"orthographic"}}});
+document.getElementById("download").onclick=()=>Plotly.downloadImage(chart,{format:"png",width:1400,height:1000,filename:"PEM3D-lunar80"});
+Plotly.newPlot(chart,traces,layout,{responsive:true,displaylogo:false,scrollZoom:true}).then(()=>updateLabels(last));
+</script>
+</body>
+</html>
