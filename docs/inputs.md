@@ -13,7 +13,7 @@
 | | `periodic_axes` | `[]`, `["x"]`, `["y"]`, `["x","y"]` | `[]` |
 | | `floor_offset` | 床面 `n·x = offset` の offset [m]。指定すると床を有効化 | 床なし |
 | | `floor_normal` | 床から粒子側への法線。内部で単位化 | `[0,0,1]` |
-| `[particles]` | `radius` | 基準半径 [m]。単分散では共通半径、対数正規では中央値 | 必須 |
+| `[particles]` | `radius` | 正の基準半径 [m]。単分散では共通半径、正規では平均、対数正規では中央値（境界処理前） | 必須 |
 | | `density` | 全粒子共通の正の密度 [kg/m³] | 必須 |
 | | `positions` | `[[x1,y1,z1], [x2,y2,z2], ...]` [m]。1 粒子以上 | 必須 |
 | | `velocities` | 各粒子の `[vx,vy,vz]` [m/s] | 全て 0 |
@@ -98,9 +98,13 @@ JKR の引き剥がし力は `1.5 π W R*` です。JKR は `normal="hertz"` と
 | 節 | キー | 内容・単位 | 既定値 |
 |---|---|---|---|
 | `[particles]` | `count` | 正の生成粒子数 | 生成時必須 |
-| | `distribution` | `fixed`, `uniform`, `lognormal` | `fixed` |
-| | `radius_min`, `radius_max` | 分布の切り詰め範囲 [m]、0 < min < max | 分布使用時必須 |
+| | `distribution` | `fixed`, `uniform`, `normal`, `lognormal`, `loguniform`, `histogram` | `fixed` |
+| | `radius_min`, `radius_max` | 生成半径の下限・上限 [m]、0 < min < max | `fixed` 以外で必須 |
+| | `bounds_mode` | `clip`: 範囲外を境界値に丸める、`truncate`: 範囲内の条件付き分布から生成 | `truncate` |
+| | `radius_std` | 正規分布の境界処理前の標準偏差 [m]、正の値 | `normal` で必須 |
 | | `log_sigma` | 対数正規分布の ln(r) の標準偏差 > 0 | `0.2` |
+| | `radius_edges` | ヒストグラムの区間境界半径 [m]。正で厳密に昇順、2 要素以上 | `histogram` で必須 |
+| | `radius_weights` | 各区間の粒子数基準の度数・確率。非負、少なくとも 1 要素が正、要素数は edges より 1 少ない | `histogram` で必須 |
 | `[deposition]` | `mode` | `rain`, `settle`, `settle_then_adhere` | 必須 |
 | | `seed` | Park–Miller の初期状態、1〜2147483646 | `42` |
 | | `interval` | 雨降りの投入間隔 [s] | `0.001` |
@@ -115,8 +119,12 @@ JKR の引き剥がし力は `1.5 π W R*` です。JKR は `normal="hertz"` と
 | | `quiet_checks` | 閾値を連続で満たす回数、正の整数 | `20` |
 | | `min_steps` | 静止判定を許す最早 step | `0` |
 
-対数正規では `radius` を切り詰め範囲内に置きます。生成数だけでなく RNG と投入時刻も
-checkpoint に保持します。詳細は [deposition.md](deposition.md) を参照してください。
+`truncate` の正規・対数正規では `radius` を範囲内に置きます。`clip` では範囲外も指定できます。
+`uniform`、`loguniform`、`histogram` の分布形状は `radius` に依存しませんが、入力項目としては必須です。
+`fixed` に分布パラメータを付けたり、他の分布専用のパラメータを指定したりするとエラーです。
+生成数だけでなく RNG と投入時刻も checkpoint に保持します。
+分布の定義と設定例は [radius-distributions.md](radius-distributions.md)、
+堆積・再開は [deposition.md](deposition.md) を参照してください。
 
 ## 診断・snapshot・checkpoint
 

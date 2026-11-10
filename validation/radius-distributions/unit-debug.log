@@ -1,0 +1,63 @@
+[  0%]           pem3d_deposition.f90
+[  7%]           pem3d_deposition.f90  done.
+[  7%]               pem3d_config.f90
+[  7%]           pem3d_checkpoint.f90
+[ 14%]           pem3d_checkpoint.f90  done.
+[ 21%]               pem3d_config.f90  done.
+[ 21%]                     libpem3d.a
+[ 21%]                test_config.f90
+[ 28%]                test_config.f90  done.
+[ 28%]                      pem3d.f90
+[ 35%]                     libpem3d.a  done.
+[ 42%]                      pem3d.f90  done.
+[ 42%]                    test_config
+[ 42%]                 test_free_fall
+[ 50%]                 test_free_fall  done.
+[ 50%]               test_oblique_maw
+[ 57%]                    test_config  done.
+[ 57%]                test_integrator
+[ 64%]               test_oblique_maw  done.
+[ 64%]          test_contact_geometry
+[ 71%]                test_integrator  done.
+[ 71%]              test_dem_dynamics
+[ 78%]          test_contact_geometry  done.
+[ 78%]          test_adhesion_rolling
+[ 85%]              test_dem_dynamics  done.
+[ 85%]                      pem3d-sim
+[ 92%]          test_adhesion_rolling  done.
+[100%]                      pem3d-sim  done.
+[100%] Project compiled successfully.
+PASS: TOML schema, defaults, types, sizes, finite values and paths
+PASS: free fall, arbitrary gravity, inertial motion, spin and energy
+V2 psi_in, psi_out, Maw, error:     0.250000    0.041731    0.030000    0.011731
+V2 psi_in, psi_out, Maw, error:     0.500000    0.048079    0.060000   -0.011921
+V2 psi_in, psi_out, Maw, error:     1.000000   -0.059464   -0.050000   -0.009464
+V2 psi_in, psi_out, Maw, error:     1.500000   -0.428047   -0.450000    0.021953
+V2 psi_in, psi_out, Maw, error:     2.000000   -0.837266   -0.880000    0.042734
+V2 psi_in, psi_out, Maw, error:     2.500000   -1.162345   -1.180000    0.017655
+V2 psi_in, psi_out, Maw, error:     3.000000   -1.379725   -1.400000    0.020275
+V2 psi_in, psi_out, Maw, error:     3.500000   -1.477346   -1.480000    0.002654
+V2 psi_in, psi_out, Maw, error:     4.000000   -1.436498   -1.450000    0.013502
+V2 psi_in, psi_out, Maw, error:     4.500000   -1.217557   -1.220000    0.002443
+V2 psi_in, psi_out, Maw, error:     4.765000   -0.999620   -1.000000    0.000380
+V2 psi_in, psi_out, Maw, error:     5.500000   -0.264640   -0.265000    0.000360
+PASS: solid spheres, translational and rotational impulses
+V5 maximum relative internal-energy error:   9.6023E-13
+PASS: cells, CSR, forces/torques, history rotation/reset and V5 periodic continuity/energy
+V1 hertz: e=  1.0000E+00 duration=  6.7633E-06 max_overlap=  4.5958E-08
+V1 linear: e=  1.0000E+00 duration=  2.5993E-06 max_overlap=  1.6548E-08
+V1 hertz: e=  9.0220E-01 duration=  6.8394E-06 max_overlap=  4.4104E-08
+V1 linear: e=  8.0814E-01 duration=  2.6058E-06 max_overlap=  1.4876E-08
+V4 normalized maximum position/velocity errors:   2.2209E-06  2.4298E-06
+V2 outgoing vx, vz, wy:   9.6000E-01  1.0000E-01  9.9974E-02
+V3 rolling=F speed=  1.0091E+00
+V3 rolling=T speed=  7.1428E-03
+PASS: V1, V2 sliding limit, V3 (no rolling resistance), V4 and tangential integration
+V6 constant pull-off=  4.7124E-02
+V6 jkr pull-off=  4.7124E-02
+V6 vin/vcrit= 0.8 escaped=F vcrit=  2.1556E-03
+V6 vin/vcrit= 1.2 escaped=T vcrit=  2.1556E-03
+V6 constant vin/vcrit= 0.8 escaped=F vcrit=  2.9003E-03
+V6 constant vin/vcrit= 1.2 escaped=T vcrit=  2.9003E-03
+V3 EPSD final speed=  2.5194E-13
+PASS: V3 EPSD/static rolling, V6 pull-off and constant/JKR stick-bounce

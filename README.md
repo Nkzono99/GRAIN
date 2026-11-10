@@ -70,6 +70,11 @@ cp examples/lunar80.toml work/lunar80/pem3d.toml
 堆積条件・再開は [docs/deposition.md](docs/deposition.md)、BEACH 接続は
 [docs/beach-export.md](docs/beach-export.md) を参照してください。
 
+半径分布は固定、一様、正規、対数正規、対数一様、任意のヒストグラムに対応します。
+最小・最大半径を指定し、`bounds_mode="clip"` で範囲外を上下限に丸められます。
+既定の `truncate` は範囲内の条件付き分布を使います。実測ヒストグラムの指定と
+TOML の例は [半径分布の設定](docs/radius-distributions.md) を参照してください。
+
 ## テスト
 
 ```bash
@@ -85,9 +90,11 @@ Maw の固着・部分滑りの比較は `contact.tangential="mdr"` で行いま
 初期実装の物理比較の対象と合格基準は
 [段階 1 の検証記録](docs/validation-stage1.md) にまとめています。
 CLI テストは Python 3.8 以降の標準ライブラリだけで、実際の実行ファイルからの
-CSV 出力、入力ファイル相対のパス、失敗時の終了コードなどを一時ディレクトリで検証します。
+CSV 出力、入力ファイル相対のパス、失敗時の終了コード、半径分布の生成頻度と境界処理、
+各分布の途中再開などを一時ディレクトリで検証します。
 GitHub Actions には debug / release の両方で同じチェックを登録しています。
-最新のクリーンビルドでは、各 profile の Fortran 7 本・CLI 21 件と Python 9 件が合格しています。
+半径分布の追加後、各 profile の Fortran 7 本・CLI 28 件と Python 9 件が合格しています。
+[半径分布の検証記録](docs/validation-radius-distributions.md) に条件と実行ログを保存しています。
 
 KUDPC ではログインノードでテストを実行せず、利用可能なキューを確認して
 `tssrun` または batch を使います。確認コマンドは検証記録に記載しています。
@@ -98,7 +105,7 @@ KUDPC ではログインノードでテストを実行せず、利用可能な�
 - `app/pem3d.f90`: 実行ファイルの入口。
 - `python/pem3d/`: 読み込み、充填統計、描画、BEACH 変換。
 - `test/`, `tools/check_cli.py`: Fortran、CLI、Python の検証。
-- `examples/`: 自由落下、衝突、堆積、BEACH テンプレート。
+- `examples/`: 自由落下、衝突、堆積、半径分布、BEACH テンプレート。
 
 MIT ライセンスです。接触則の移植元は高橋さんの
 `Takahashi 2D DEM/src/dem_valid.f90` で、

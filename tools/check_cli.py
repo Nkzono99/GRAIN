@@ -227,21 +227,40 @@ class CommandLineTests(unittest.TestCase):
         source = "\n".join(line for line in source.splitlines() if not line.startswith("pre_adhesion_"))+"\n"
         source = source.replace("count = 80", "count = 4").replace("steps = 5000000", "steps = 1000")
         source = source.replace('mode = "settle_then_adhere"', 'mode = "rain"\ninterval = 2e-5')
-        source = source.replace('distribution = "fixed"', 'distribution = "uniform"\nradius_min=2e-5\nradius_max=6e-5')
-        self.config.write_text(source)
-        self.invoke(self.config)
-        expected = self.output.read_bytes()
-        self.assertEqual(len(self.rows()), 4)
-        for row in self.rows():
-            self.assertTrue(2e-5 <= float(row["r"]) <= 6e-5)
-        self.config.write_text(source.replace("steps = 1000", "steps = 250")+'\n[checkpoint]\nfile="rain.bin"\n')
-        self.invoke(self.config)
-        self.config.write_text(source+'\n[checkpoint]\nrestart="rain.bin"\n')
-        self.invoke(self.config)
-        self.assertEqual(self.output.read_bytes(), expected)
-        self.config.write_text(source.replace("seed = 42", "seed = 43"))
-        self.invoke(self.config)
-        self.assertNotEqual(self.output.read_bytes(), expected)
+        distributions = [
+            ('uniform', ''), ('loguniform', ''), ('normal', 'radius_std=1e-5'),
+            ('lognormal', 'log_sigma=0.4'),
+            ('histogram', 'radius_edges=[1e-5,3e-5,5e-5,8e-5]\nradius_weights=[1,2,1]'),
+        ]
+        for name, parameters in distributions:
+            for mode in ('clip', 'truncate'):
+                with self.subTest(distribution=name, bounds_mode=mode):
+                    settings = ('distribution="%s"\nradius_min=2e-5\nradius_max=6e-5\n'
+                                'bounds_mode="%s"\n%s' % (name, mode, parameters))
+                    case = source.replace('distribution = "fixed"', settings)
+                    self.config.write_text(case)
+                    self.invoke(self.config)
+                    expected = self.output.read_bytes()
+                    self.assertEqual(len(self.rows()), 4)
+                    for row in self.rows():
+                        self.assertTrue(2e-5 <= float(row["r"]) <= 6e-5)
+                    self.config.write_text(case.replace("steps = 1000", "steps = 250")+
+                                           '\n[checkpoint]\nfile="rain.bin"\n')
+                    self.invoke(self.config)
+                    self.config.write_text(case+'\n[checkpoint]\nrestart="rain.bin"\n')
+                    self.invoke(self.config)
+                    self.assertEqual(self.output.read_bytes(), expected)
+                    changed = case.replace('bounds_mode="%s"' % mode,
+                                           'bounds_mode="%s"' % ('clip' if mode == 'truncate' else 'truncate'))
+                    self.config.write_text(changed+'\n[checkpoint]\nrestart="rain.bin"\n')
+                    self.assertIn('checkpoint', self.invoke(self.config, success=False).stderr)
+                    if name == 'histogram':
+                        changed = case.replace('radius_weights=[1,2,1]', 'radius_weights=[1,3,1]')
+                        self.config.write_text(changed+'\n[checkpoint]\nrestart="rain.bin"\n')
+                        self.assertIn('settings differ', self.invoke(self.config, success=False).stderr)
+                    self.config.write_text(case.replace("seed = 42", "seed = 43"))
+                    self.invoke(self.config)
+                    self.assertNotEqual(self.output.read_bytes(), expected)
 
     def test_max_steps_is_not_convergence(self):
         source = (EXAMPLE.parent / "lunar80.toml").read_text().replace("steps = 5000000", "steps = 0")
@@ -276,6 +295,176 @@ class CommandLineTests(unittest.TestCase):
         self.config.write_text(source)
         self.invoke(self.config)  # bounded rejection even for extremely narrow truncation
         self.assertEqual(len(self.rows()), 16)
+
+    def sample_radii(self, parameters, count=4096, radius=3.5e-5):
+        source = (EXAMPLE.parent / "lunar80.toml").read_text().split("[checkpoint]")[0]
+        source = source.replace("steps = 5000000", "steps = 0").replace("count = 80", "count = %d" % count)
+        source = source.replace("radius = 3.5e-5", "radius = %.17g" % radius)
+        self.config.write_text(source.replace('distribution = "fixed"', parameters))
+        self.invoke(self.config)
+        values = [float(row["r"]) for row in self.rows()]
+        self.assertEqual(len(values), count)
+        self.assertTrue(all(math.isfinite(r) and r > 0 for r in values))
+        return values
+
+    def assert_radius_cdf(self, values, points, probabilities):
+        # Check the whole sampled shape at multiple points, not just its mean.
+        for point, probability in zip(points, probabilities):
+            observed = sum(r <= point for r in values)/len(values)
+            self.assertAlmostEqual(observed, probability, delta=0.025)
+
+    def test_uniform_and_loguniform_radius_statistics(self):
+        lo, hi = 1e-5, 8e-5
+        probabilities = [0.1, 0.25, 0.5, 0.75, 0.9]
+        for name in ('uniform', 'loguniform'):
+            with self.subTest(distribution=name):
+                settings = 'distribution="%s"\nradius_min=1e-5\nradius_max=8e-5' % name
+                values = self.sample_radii(settings)
+                self.assertTrue(all(lo <= r <= hi for r in values))
+                points = [lo+(hi-lo)*p if name == 'uniform' else lo*(hi/lo)**p for p in probabilities]
+                self.assert_radius_cdf(values, points, probabilities)
+                # The two bounds modes coincide for these bounded distributions.
+                self.assertEqual(values, self.sample_radii(settings+'\nbounds_mode="clip"'))
+
+    def test_normal_radius_clip_and_truncate(self):
+        center, sigma, lo, hi = 3.5e-5, 1e-5, 2.5e-5, 4.5e-5
+        settings = 'distribution="normal"\nradius_std=1e-5\nradius_min=2.5e-5\nradius_max=4.5e-5'
+        offsets = [-0.8, -0.4, 0, 0.4, 0.8]
+        cdf = lambda z: 0.5*(1+math.erf(z/math.sqrt(2)))
+        for mode in ('clip', 'truncate'):
+            with self.subTest(bounds_mode=mode):
+                values = self.sample_radii(settings+'\nbounds_mode="%s"' % mode)
+                self.assertTrue(all(lo <= r <= hi for r in values))
+                probabilities = [cdf(z) if mode == 'clip' else (cdf(z)-cdf(-1))/(cdf(1)-cdf(-1))
+                                 for z in offsets]
+                self.assert_radius_cdf(values, [center+sigma*z for z in offsets], probabilities)
+                for edge in (lo, hi):
+                    expected = cdf(-1) if mode == 'clip' else 0
+                    self.assertAlmostEqual(values.count(edge)/len(values), expected, delta=0.025)
+        # Exercise the Gaussian proposal as well as narrow-interval rejection.
+        values = self.sample_radii(settings.replace('radius_std=1e-5', 'radius_std=1e-6'))
+        self.assert_radius_cdf(values, [center+1e-6*z for z in offsets], [cdf(z) for z in offsets])
+        # A center on one bound samples the corresponding asymmetric conditional law.
+        values = self.sample_radii(settings, radius=lo)
+        offsets = [0.25, 0.5, 1, 1.5, 1.75]
+        self.assert_radius_cdf(values, [lo+sigma*z for z in offsets],
+                               [(cdf(z)-cdf(0))/(cdf(2)-cdf(0)) for z in offsets])
+
+    def test_lognormal_radius_clipping(self):
+        median, sigma = 3.5e-5, 0.4
+        lo, hi = median*math.exp(-sigma), median*math.exp(sigma)
+        settings = ('distribution="lognormal"\nlog_sigma=0.4\nbounds_mode="clip"\n'
+                    'radius_min=%.17g\nradius_max=%.17g' % (lo, hi))
+        values = self.sample_radii(settings)
+        self.assertTrue(all(lo <= r <= hi for r in values))
+        offsets = [-0.8, -0.4, 0, 0.4, 0.8]
+        probabilities = [0.5*(1+math.erf(z/math.sqrt(2))) for z in offsets]
+        self.assert_radius_cdf(values, [median*math.exp(sigma*z) for z in offsets], probabilities)
+        for edge in (lo, hi):
+            self.assertAlmostEqual(values.count(edge)/len(values), 0.5*math.erfc(1/math.sqrt(2)), delta=0.025)
+
+    def test_extreme_radius_spreads_and_clipped_centers(self):
+        for name, spread in [('normal', 'radius_std'), ('lognormal', 'log_sigma')]:
+            settings = ('distribution="%s"\n%s=1e300\nradius_min=3.4999999999e-5\n'
+                        'radius_max=3.5000000001e-5' % (name, spread))
+            for mode in ('clip', 'truncate'):
+                with self.subTest(distribution=name, bounds_mode=mode):
+                    values = self.sample_radii(settings+'\nbounds_mode="%s"' % mode, count=32)
+                    self.assertTrue(all(3.4999999999e-5 <= r <= 3.5000000001e-5 for r in values))
+            # A clipped parent mean/median can lie outside the output bounds.
+            settings = ('distribution="%s"\n%s=1e-6\nradius_min=2e-5\nradius_max=6e-5\n'
+                        'bounds_mode="clip"' % (name, spread))
+            self.assertEqual(self.sample_radii(settings, count=16, radius=1.0), [6e-5]*16)
+            self.assertEqual(self.sample_radii(settings, count=16, radius=1e-9), [2e-5]*16)
+
+    def test_histogram_radius_weights_and_bounds(self):
+        # Unequal bin widths distinguish bin counts from density heights.
+        settings = ('distribution="histogram"\nradius_edges=[1e-5,2e-5,4e-5,8e-5]\n'
+                    'radius_weights=[1,2,1]\nradius_min=1.5e-5\nradius_max=6e-5')
+        for mode in ('clip', 'truncate'):
+            with self.subTest(bounds_mode=mode):
+                values = self.sample_radii(settings+'\nbounds_mode="%s"' % mode)
+                self.assertTrue(all(1.5e-5 <= r <= 6e-5 for r in values))
+                probabilities = [0.1875, 0.5, 0.8125] if mode == 'clip' else [1/12, 0.5, 11/12]
+                self.assert_radius_cdf(values, [1.75e-5, 3e-5, 5e-5], probabilities)
+                for edge in (1.5e-5, 6e-5):
+                    self.assertAlmostEqual(values.count(edge)/len(values), 0.125 if mode == 'clip' else 0, delta=0.025)
+                # Scaling all bin counts must leave the probability law intact.
+                large = settings.replace('radius_weights=[1,2,1]', 'radius_weights=[5e307,1e308,5e307]')
+                scaled = self.sample_radii(large+'\nbounds_mode="%s"' % mode)
+                self.assert_radius_cdf(scaled, [1.75e-5, 3e-5, 5e-5], probabilities)
+        zero_bins = ('distribution="histogram"\nradius_edges=[1e-5,2e-5,3e-5,4e-5,5e-5]\n'
+                     'radius_weights=[0,1,0,0]\nradius_min=1e-5\nradius_max=6e-5')
+        values = self.sample_radii(zero_bins)
+        self.assertTrue(all(2e-5 <= r <= 3e-5 for r in values))
+        self.assert_radius_cdf(values, [2.25e-5, 2.5e-5, 2.75e-5], [0.25, 0.5, 0.75])
+        # Normalization must not lose all retained mass when excluded bins dominate.
+        tiny = ('distribution="histogram"\nradius_edges=[1e-5,2e-5,3e-5]\n'
+                'radius_weights=[1e308,1e-308]\nradius_min=2e-5\nradius_max=3e-5')
+        values = self.sample_radii(tiny, count=32)
+        self.assertTrue(all(2e-5 <= r <= 3e-5 for r in values))
+        # With clipping, entirely excluded support becomes a boundary point mass.
+        outside = ('distribution="histogram"\nradius_edges=[7e-5,8e-5]\nradius_weights=[1]\n'
+                   'radius_min=2e-5\nradius_max=6e-5\nbounds_mode="clip"')
+        self.assertEqual(self.sample_radii(outside, count=16), [6e-5]*16)
+
+    def test_radius_distribution_examples(self):
+        for name in ('radius_distribution.toml', 'radius_histogram.toml'):
+            with self.subTest(example=name):
+                self.config.write_text((EXAMPLE.parent / name).read_text())
+                self.invoke(self.config)
+                values = [float(row['r']) for row in self.rows()]
+                self.assertEqual(len(values), 4096)
+                self.assertTrue(all(2e-5 <= r <= 6e-5 for r in values))
+
+    def test_invalid_radius_distributions(self):
+        bounds = '\nradius_min=2e-5\nradius_max=6e-5'
+        histogram = 'distribution="histogram"'+bounds
+        cases = [
+            'distribution="unknown"'+bounds,
+            'distribution="uniform"', 'distribution="uniform"'+bounds+'\nbounds_mode="reject"',
+            'distribution="uniform"'+bounds+'\nbounds_mode=1',
+            'distribution="uniform"'+bounds+'\nradius_std=1e-5',
+            'distribution="normal"'+bounds, 'distribution="normal"'+bounds+'\nradius_std=0',
+            'distribution="normal"'+bounds+'\nradius_std=-1e-5',
+            'distribution="normal"'+bounds+'\nradius_std=inf',
+            'distribution="normal"'+bounds+'\nradius_std="small"',
+            'distribution="normal"'+bounds+'\nradius_std=1e-5\nlog_sigma=0.2',
+            'distribution="loguniform"'+bounds+'\nlog_sigma=0.2',
+            'distribution="lognormal"'+bounds+'\nlog_sigma=nan',
+            'distribution="normal"\nradius_std=1e-5\nradius_min=4e-5\nradius_max=6e-5',
+            'distribution="lognormal"\nradius_min=1e-5\nradius_max=2e-5',
+            'distribution="normal"\nradius_std=1e-5\nradius_min=0.0\nradius_max=6e-5',
+            'distribution="uniform"\nradius_min=6e-5\nradius_max=2e-5',
+            'distribution="loguniform"\nradius_min=2e-5\nradius_max=2e-5',
+            histogram, histogram+'\nradius_edges=[2e-5,6e-5]',
+            histogram+'\nradius_weights=[1]',
+            histogram+'\nradius_edges=[]\nradius_weights=[]',
+            histogram+'\nradius_edges=[2e-5,4e-5,6e-5]\nradius_weights=[1]',
+            histogram+'\nradius_edges=[2e-5,2e-5]\nradius_weights=[1]',
+            histogram+'\nradius_edges=[6e-5,2e-5]\nradius_weights=[1]',
+            histogram+'\nradius_edges=[-1e-5,6e-5]\nradius_weights=[1]',
+            histogram+'\nradius_edges=[2e-5,inf]\nradius_weights=[1]',
+            histogram+'\nradius_edges="bins"\nradius_weights=[1]',
+            histogram+'\nradius_edges=[2e-5,6e-5]\nradius_weights=[-1]',
+            histogram+'\nradius_edges=[2e-5,6e-5]\nradius_weights=[0]',
+            histogram+'\nradius_edges=[2e-5,6e-5]\nradius_weights=[nan]',
+            histogram+'\nradius_edges=[2e-5,6e-5]\nradius_weights=["one"]',
+            histogram+'\nradius_edges=[7e-5,8e-5]\nradius_weights=[1]',
+        ]
+        for parameter in ('bounds_mode="clip"', 'radius_std=1e-5',
+                          'radius_edges=[2e-5,6e-5]', 'radius_weights=[1]'):
+            cases.append('distribution="fixed"\n'+parameter)
+            if parameter.startswith('radius_'):
+                cases.append('distribution="uniform"'+bounds+'\n'+parameter)
+            self.config.write_text(EXAMPLE.read_text().replace('[particles]', '[particles]\n'+parameter))
+            self.assertIn('require [deposition]', self.invoke(self.config, success=False).stderr)
+        source = (EXAMPLE.parent / "lunar80.toml").read_text().replace("steps = 5000000", "steps = 0")
+        for parameters in cases:
+            with self.subTest(parameters=parameters):
+                self.config.write_text(source.replace('distribution = "fixed"', parameters))
+                self.invoke(self.config, success=False)
+                self.assertFalse(self.output.exists())
 
     def test_invalid_deposition_and_cohesion_parameters(self):
         source = (EXAMPLE.parent / "lunar80.toml").read_text().replace("steps = 5000000", "steps = 0")

@@ -163,6 +163,11 @@ V7 は既存の 3D DEM（LAMMPS の granular package など）で同じ条件を
   原著者・研究室への連絡は未実施。これは計算コードの検証とは別の連絡事項として残す。
 - 段階 5（BEACH 力の読込と離脱判定）、点電荷 Coulomb、ねじり抵抗、有限壁、OpenMP は未実装。
 
+2026-11-10 追記: 半径分布に正規・対数一様・任意の粒子数ヒストグラムを追加し、
+一様・対数正規も含めて上下限の `clip` / `truncate` を設定可能にした。
+[設定方法](docs/radius-distributions.md) と [検証記録](docs/validation-radius-distributions.md) を参照。
+段階 4 の単分散 80 球の検証結果は変更していない。
+
 ## 11. リポジトリの構成（案）
 
 ```

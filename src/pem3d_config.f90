@@ -148,7 +148,7 @@ contains
     if (allocated(error)) return
     call check_keys(section, [character(len=20) :: 'radius', 'density', 'positions', &
       'velocities', 'angular_velocities', 'radii', 'count', 'distribution', 'radius_min', 'radius_max', &
-      'log_sigma'], 'particles.', error)
+      'log_sigma', 'radius_std', 'bounds_mode', 'radius_edges', 'radius_weights'], 'particles.', error)
     call read_real(section, 'radius', 'particles.radius', config%radius, error)
     call read_real(section, 'density', 'particles.density', config%density, error)
     if (allocated(error)) return
@@ -162,7 +162,8 @@ contains
       allocate(config%positions(3,0),config%velocities(3,0),config%angular_velocities(3,0),config%radii(0))
     else
     if (section%has_key('count') .or. section%has_key('distribution') .or. section%has_key('radius_min') .or. &
-        section%has_key('radius_max') .or. section%has_key('log_sigma')) then
+        section%has_key('radius_max') .or. section%has_key('log_sigma') .or. section%has_key('radius_std') .or. &
+        section%has_key('bounds_mode') .or. section%has_key('radius_edges') .or. section%has_key('radius_weights')) then
       error = 'particles.count and distribution settings require [deposition].'
       return
     end if
@@ -373,34 +374,154 @@ contains
         return
       end if
       select case (name)
-      case ('fixed','uniform','lognormal')
+      case ('fixed','uniform','normal','lognormal','loguniform','histogram')
         config%deposition%distribution = name
       case default
-        error = 'particles.distribution must be fixed, uniform or lognormal.'
+        error = 'particles.distribution must be fixed, uniform, normal, lognormal, loguniform or histogram.'
         return
       end select
     end if
     if (config%deposition%distribution == 'fixed') then
-      if (section%has_key('radius_min') .or. section%has_key('radius_max') .or. section%has_key('log_sigma')) &
+      if (section%has_key('radius_min') .or. section%has_key('radius_max') .or. section%has_key('log_sigma') .or. &
+          section%has_key('radius_std') .or. section%has_key('bounds_mode') .or. section%has_key('radius_edges') .or. &
+          section%has_key('radius_weights')) &
         error = 'Fixed radii do not accept distribution parameters.'
       config%deposition%radius_min = config%radius
       config%deposition%radius_max = config%radius
-    else
-      call read_real(section,'radius_min','particles.radius_min',config%deposition%radius_min,error)
-      call read_real(section,'radius_max','particles.radius_max',config%deposition%radius_max,error)
-      if (section%has_key('log_sigma')) &
-        call read_real(section,'log_sigma','particles.log_sigma',config%deposition%log_sigma,error)
-      if (allocated(error)) return
-      if (config%deposition%radius_min <= 0 .or. &
-          config%deposition%radius_max <= config%deposition%radius_min) error = 'Require 0 < radius_min < radius_max.'
-      if (config%deposition%distribution == 'lognormal') then
-        if (config%deposition%log_sigma <= 0 .or. config%radius < config%deposition%radius_min .or. &
-            config%radius > config%deposition%radius_max) &
-          error = 'Lognormal radius (median) must be inside the truncation bounds; log_sigma must be positive.'
-      else if (section%has_key('log_sigma')) then
-        error = 'log_sigma applies only to a lognormal distribution.'
-      end if
+      return
     end if
+    call read_real(section,'radius_min','particles.radius_min',config%deposition%radius_min,error)
+    call read_real(section,'radius_max','particles.radius_max',config%deposition%radius_max,error)
+    if (allocated(error)) return
+    if (config%deposition%radius_min <= 0 .or. &
+        config%deposition%radius_max <= config%deposition%radius_min) then
+      error = 'Require 0 < radius_min < radius_max.'
+      return
+    end if
+    if (section%has_key('bounds_mode')) then
+      call get_value(section,'bounds_mode',name,stat=stat)
+      if (stat /= 0) then
+        error = 'particles.bounds_mode must be a string.'
+        return
+      end if
+      if (name /= 'clip' .and. name /= 'truncate') then
+        error = 'particles.bounds_mode must be clip or truncate.'
+        return
+      end if
+      config%deposition%bounds_mode = name
+    end if
+    if (section%has_key('log_sigma') .and. config%deposition%distribution /= 'lognormal') &
+      error = 'log_sigma applies only to a lognormal distribution.'
+    if (section%has_key('radius_std') .and. config%deposition%distribution /= 'normal') &
+      error = 'radius_std applies only to a normal distribution.'
+    if ((section%has_key('radius_edges') .or. section%has_key('radius_weights')) .and. &
+        config%deposition%distribution /= 'histogram') &
+      error = 'radius_edges and radius_weights apply only to a histogram distribution.'
+    if (allocated(error)) return
+    select case (config%deposition%distribution)
+    case ('normal','lognormal')
+      if (config%deposition%distribution == 'normal') then
+        call read_real(section,'radius_std','particles.radius_std',config%deposition%radius_std,error)
+        if (allocated(error)) return
+        if (config%deposition%radius_std <= 0) error = 'particles.radius_std must be positive.'
+      else
+        if (section%has_key('log_sigma')) &
+          call read_real(section,'log_sigma','particles.log_sigma',config%deposition%log_sigma,error)
+        if (allocated(error)) return
+        if (config%deposition%log_sigma <= 0) error = 'particles.log_sigma must be positive.'
+      end if
+      if (allocated(error)) return
+      if (config%deposition%bounds_mode == 'truncate') then
+        if (config%radius < config%deposition%radius_min .or. config%radius > config%deposition%radius_max) &
+          error = 'Normal mean / lognormal median (particles.radius) must be inside the truncation bounds.'
+      end if
+    case ('histogram')
+      call read_radius_histogram(section,config%deposition,error)
+    end select
+  end subroutine
+
+  subroutine read_radius_histogram(section,settings,error)
+    type(toml_table), intent(inout) :: section
+    type(deposition_t), intent(inout) :: settings
+    character(len=:), allocatable, intent(inout) :: error
+    real(dp), allocatable :: weights(:), log_weights(:)
+    logical, allocatable :: active(:)
+    real(dp) :: lower,upper,width,peak,total
+    integer :: i,n
+    call read_real_list(section,'radius_edges',settings%radius_edges,error)
+    call read_real_list(section,'radius_weights',weights,error)
+    if (allocated(error)) return
+    n = size(weights)
+    if (n < 1 .or. size(settings%radius_edges) /= n+1) then
+      error = 'particles.radius_edges must have one more entry than the nonempty radius_weights.'
+      return
+    end if
+    if (any(settings%radius_edges <= 0) .or. &
+        any(settings%radius_edges(2:) <= settings%radius_edges(:n))) then
+      error = 'particles.radius_edges must be positive and strictly increasing.'
+      return
+    end if
+    if (any(weights < 0) .or. .not. any(weights > 0)) then
+      error = 'particles.radius_weights must be nonnegative with at least one positive entry.'
+      return
+    end if
+    allocate(log_weights(n),active(n),settings%radius_cdf(n))
+    active = .false.
+    log_weights = 0
+    do i=1,n
+      if (weights(i) <= 0) cycle
+      lower = settings%radius_edges(i)
+      upper = settings%radius_edges(i+1)
+      log_weights(i) = log(weights(i))
+      if (settings%bounds_mode == 'truncate') then
+        width = min(upper,settings%radius_max)-max(lower,settings%radius_min)
+        if (width <= 0) cycle
+        ! Weights are bin probabilities/counts, not probability densities.
+        ! Restrict each bin's uniform density to the permitted interval.
+        log_weights(i) = log_weights(i)+log(width)-log(upper-lower)
+      end if
+      active(i) = .true.
+    end do
+    if (.not. any(active)) then
+      error = 'Histogram has no positive probability inside radius_min/radius_max.'
+      return
+    end if
+    ! Normalize after restricting support; logs avoid overflowing a sum of
+    ! large counts or losing all retained mass when excluded counts dominate.
+    peak = maxval(log_weights,mask=active)
+    total = 0
+    do i=1,n
+      if (active(i)) total = total+exp(log_weights(i)-peak)
+      settings%radius_cdf(i) = total
+    end do
+    settings%radius_cdf = settings%radius_cdf/total
+  end subroutine
+
+  subroutine read_real_list(section,key,values,error)
+    type(toml_table), intent(inout) :: section
+    character(len=*), intent(in) :: key
+    real(dp), allocatable, intent(out) :: values(:)
+    character(len=:), allocatable, intent(inout) :: error
+    type(toml_array), pointer :: array
+    integer :: i,stat
+    if (allocated(error)) return
+    call get_value(section,key,array,requested=.false.,stat=stat)
+    if (stat /= 0 .or. .not. associated(array)) then
+      error = 'particles.'//key//' must be an array of finite numbers.'
+      return
+    end if
+    allocate(values(toml_len(array)))
+    do i=1,size(values)
+      call get_value(array,i,values(i),stat=stat)
+      if (stat /= 0) then
+        error = 'particles.'//key//' must contain only numbers.'
+        return
+      end if
+      if (.not. ieee_is_finite(values(i))) then
+        error = 'particles.'//key//' must contain only finite numbers.'
+        return
+      end if
+    end do
   end subroutine
 
   subroutine read_deposition_settings(table,config,error)
@@ -684,7 +805,8 @@ contains
       error = 'domain.lengths must be nonnegative.'
       return
     end if
-    rmax = max(config%radius,config%deposition%radius_max)
+    rmax = config%radius
+    if (config%deposition%mode /= 'explicit') rmax = config%deposition%radius_max
     if (size(config%radii) > 0) rmax = max(rmax,maxval(config%radii))
     do axis = 1, 3
       if (.not. config%domain%periodic(axis)) cycle

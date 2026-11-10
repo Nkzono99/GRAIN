@@ -11,8 +11,10 @@ module pem3d_deposition
 
   type :: deposition_t
     character(len=24) :: mode = 'explicit', distribution = 'fixed'
+    character(len=8) :: bounds_mode = 'truncate'
     integer :: count = 0, seed = 42
-    real(dp) :: radius_min = 0, radius_max = 0, log_sigma = 0.2_dp
+    real(dp) :: radius_min = 0, radius_max = 0, radius_std = 0, log_sigma = 0.2_dp
+    real(dp), allocatable :: radius_edges(:), radius_cdf(:)
     real(dp) :: interval = 0.001_dp, height = 1e-4_dp, speed = 0.0_dp
     real(dp) :: kinetic_tolerance = 1e-20_dp, force_tolerance = 1e-3_dp, overlap_tolerance = 1e-3_dp
     real(dp) :: pre_adhesion_kinetic_tolerance = 1e-20_dp, pre_adhesion_force_tolerance = 1e-3_dp
@@ -39,28 +41,107 @@ contains
     real(dp), intent(in) :: radius
     integer(i64), intent(inout) :: rng
     real(dp) :: u, v, lower, upper, log_radius
+    integer :: left, right, middle
     r = radius
     select case (settings%distribution)
     case ('uniform')
       r = settings%radius_min+(settings%radius_max-settings%radius_min)*uniform(rng)
+    case ('loguniform')
+      lower = log(settings%radius_min)
+      upper = log(settings%radius_max)
+      r = exp(lower+(upper-lower)*uniform(rng))
+    case ('normal')
+      r = bounded_normal(radius,settings%radius_std,settings%radius_min,settings%radius_max, &
+        settings%bounds_mode,rng)
     case ('lognormal')
-      lower = log(settings%radius_min/radius)
-      upper = log(settings%radius_max/radius)
-      do
-        u = uniform(rng)
-        v = uniform(rng)
-        if (upper-lower <= 4*settings%log_sigma) then
-          ! Uniform-in-log rejection handles arbitrarily narrow truncations
-          ! without an impractically small Gaussian acceptance probability.
-          log_radius = lower+(upper-lower)*u
-          if (log(v) > -0.5_dp*(log_radius/settings%log_sigma)**2) cycle
-          r = radius*exp(log_radius)
+      if (settings%bounds_mode == 'clip') then
+        ! Clip in log space before exp, including very broad distributions.
+        lower = log(settings%radius_min)
+        upper = log(settings%radius_max)
+        log_radius = bounded_normal(log(radius),settings%log_sigma,lower,upper,'clip',rng)
+        if (log_radius <= lower) then
+          r = settings%radius_min
+        else if (log_radius >= upper) then
+          r = settings%radius_max
         else
-          r = radius*exp(settings%log_sigma*sqrt(-2*log(u))*cos(2*pi*v))
+          r = exp(log_radius)
         end if
-        if (r >= settings%radius_min .and. r <= settings%radius_max) exit
+      else
+        ! Keep the existing truncated sampler and its seed sequence unchanged.
+        lower = log(settings%radius_min/radius)
+        upper = log(settings%radius_max/radius)
+        do
+          u = uniform(rng)
+          v = uniform(rng)
+          if (upper-lower <= 4*settings%log_sigma) then
+            ! Uniform-in-log rejection handles arbitrarily narrow truncations
+            ! without an impractically small Gaussian acceptance probability.
+            log_radius = lower+(upper-lower)*u
+            if (log(v) > -0.5_dp*(log_radius/settings%log_sigma)**2) cycle
+            r = radius*exp(log_radius)
+          else
+            r = radius*exp(settings%log_sigma*sqrt(-2*log(u))*cos(2*pi*v))
+          end if
+          if (r >= settings%radius_min .and. r <= settings%radius_max) exit
+        end do
+      end if
+    case ('histogram')
+      u = uniform(rng)
+      left = 1
+      right = size(settings%radius_cdf)
+      do while (left < right)
+        middle = left+(right-left)/2
+        if (u < settings%radius_cdf(middle)) then
+          right = middle
+        else
+          left = middle+1
+        end if
       end do
+      lower = settings%radius_edges(left)
+      upper = settings%radius_edges(left+1)
+      if (settings%bounds_mode == 'truncate') then
+        lower = max(lower,settings%radius_min)
+        upper = min(upper,settings%radius_max)
+      end if
+      r = lower+(upper-lower)*uniform(rng)
     end select
+    if (settings%distribution /= 'fixed') r = max(settings%radius_min,min(settings%radius_max,r))
+  end function
+
+  real(dp) function bounded_normal(center,sigma,lower,upper,mode,rng) result(value)
+    real(dp), intent(in) :: center,sigma,lower,upper
+    character(len=*), intent(in) :: mode
+    integer(i64), intent(inout) :: rng
+    real(dp) :: u,v,z,lo,hi
+    lo = (lower-center)/sigma
+    hi = (upper-center)/sigma
+    do
+      u = uniform(rng)
+      v = uniform(rng)
+      if (mode == 'truncate' .and. (upper-lower)/sigma <= 4) then
+        ! The center is in range: a uniform proposal avoids slow rejection
+        ! when the permitted interval is much narrower than sigma.
+        value = lower+(upper-lower)*u
+        if (log(v) > -0.5_dp*((value-center)/sigma)**2) cycle
+      else
+        z = sqrt(-2*log(u))*cos(2*pi*v)
+        if (mode == 'clip') then
+          if (z <= lo) then
+            value = lower
+            return
+          else if (z >= hi) then
+            value = upper
+            return
+          end if
+        else if (z < lo .or. z > hi) then
+          cycle
+        end if
+        ! The comparisons above also prevent overflow for large sigma.
+        value = center+sigma*z
+      end if
+      value = max(lower,min(upper,value))
+      return
+    end do
   end function
 
   subroutine initialize_deposition(settings, domain, radius, density, p, state)
@@ -80,7 +161,8 @@ contains
     v = 0
     v(3,:) = -settings%speed
     w = 0
-    rmax = max(radius,settings%radius_max)
+    rmax = radius
+    if (settings%distribution /= 'fixed') rmax = settings%radius_max
     spacing = 2.5_dp*rmax
     nx = max(1,int(domain%lengths(1)/spacing))
     ny = max(1,int(domain%lengths(2)/spacing))
@@ -104,7 +186,7 @@ contains
           domain%floor%offset+rmax+settings%height+iz*spacing]+jitter
       end if
     end do
-    call initialize_particles(p,radius,density,x,v,w)
+    call initialize_particles(p,rmax,density,x,v,w)
     call set_radii(p,radii,density)
     state%inserted = n
     state%next_release = settings%interval

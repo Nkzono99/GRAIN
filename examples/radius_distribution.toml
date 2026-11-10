@@ -1,0 +1,37 @@
+# Sample radii only: no settling. SI units; see docs/radius-distributions.md.
+[run]
+dt = 1e-7
+steps = 0
+
+[domain]
+gravity = [0.0, 0.0, -1.62]
+lengths = [3.5e-4, 3.5e-4, 0.0]
+periodic_axes = ["x", "y"]
+floor_offset = 0.0
+
+[particles]
+count = 4096
+density = 3000.0
+radius = 3.5e-5
+distribution = "lognormal"
+log_sigma = 0.35
+radius_min = 2e-5
+radius_max = 6e-5
+bounds_mode = "clip"
+
+[material]
+young_modulus = 1e8
+poisson_ratio = 0.25
+
+[contact]
+normal = "hertz"
+restitution = 0.5
+friction = 0.5
+
+[deposition]
+mode = "settle"
+seed = 42
+height = 1e-4
+
+[output]
+particles_file = "particles.csv"

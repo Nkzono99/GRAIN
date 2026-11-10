@@ -18,9 +18,11 @@
 非常に長い柱状の配置になった場合は `interval`、`height`、粒子数を見直してください。
 初期配置の粒子同士と床には重なりを作りません。
 
-粒径は `fixed`、`uniform`、切り詰めた `lognormal` を選べます。
-`lognormal` の `particles.radius` は切り詰め前の中央値、`log_sigma` は ln(r) の標準偏差です。
-例として半径 20–60 µm の範囲は指定できますが、BEACH に渡す最初の例は単分散です。
+半径分布は `fixed`、`uniform`、`normal`、`lognormal`、`loguniform`、`histogram` を選べます。
+`radius_min` / `radius_max` で範囲を指定し、`bounds_mode="clip"` なら範囲外を境界値に丸めます。
+既定の `truncate` は範囲内の条件付き分布を使います。実測の粒子数ヒストグラムも入力できます。
+定義と設定例は [半径分布](radius-distributions.md) を参照してください。
+BEACH に渡した段階 4 の検証例は単分散です。
 粒径分布の変更は充填率にも要素数にも影響するため、単分散の検証結果をそのまま流用しません。
 
 乱数は int64 で計算する Park–Miller 法で、seed は 1–2147483646 です。
