@@ -1,0 +1,176 @@
+# SPDX-License-Identifier: MPL-2.0
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import tomllib
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from grain_dem.cli import main, _runner
+from grain_dem.runops_adapter import Adapter, _checkpoint_step
+
+try:
+    import runops.adapters
+except ImportError:
+    HAS_RUNOPS = False
+else:
+    HAS_RUNOPS = True
+
+EXECUTABLE = os.environ.get("GRAIN_TEST_EXECUTABLE", "")
+EXPLICIT = '''[run]
+dt = 0.0001
+steps = 5
+[particles]
+radius = 0.000035
+density = 3000.0
+positions = [[0.0, 0.0, 0.001]]
+angular_velocities = [[0.0, 0.0, 3.0]]
+[output]
+snapshot_prefix = "snapshot-"
+snapshot_interval = 2
+[checkpoint]
+interval = 2
+'''
+
+
+class RunopsAdapter(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.adapter = Adapter()
+        self.run = self.make_run("run")
+
+    def make_run(self, name, config=EXPLICIT):
+        run = self.root / name
+        (run / "input").mkdir(parents=True)
+        (run / "work").mkdir()
+        (run / "input/grain.toml").write_text(config)
+        return run
+
+    def summary(self, value):
+        (self.run / "work/summary.json").write_text(json.dumps(value))
+        (self.run / "work/particles.csv").write_text("id,x,y,z,r,vx,vy,vz,wx,wy,wz,qw,qx,qy,qz\n")
+
+    def test_status_requires_completion_and_correct_stopping_scope(self):
+        self.assertEqual(self.adapter.detect_status(self.run), "failed")
+        for status, step, expected in [("completed", 5, "completed"), ("completed", 4, "failed"),
+                                       ("max_steps", 5, "failed"), ("converged", 5, "failed")]:
+            self.summary({"status": status, "steps": step})
+            self.assertEqual(self.adapter.detect_status(self.run), expected)
+        (self.run / "input/grain.toml").write_text(self.adapter.case_template()["grain.toml"])
+        self.summary({"status": "geometry_converged", "steps": 100})
+        self.assertEqual(self.adapter.detect_status(self.run), "completed")
+        self.assertEqual(self.adapter.summarize(self.run)["solver_status"], "geometry_converged")
+        self.summary({"status": "converged", "steps": 100})
+        self.assertEqual(self.adapter.detect_status(self.run), "failed")
+        self.summary({"status": "max_steps", "steps": 7000000})
+        self.assertEqual(self.adapter.detect_status(self.run), "failed")
+        (self.run / "work/summary.json").write_text('{"status":')
+        self.assertEqual(self.adapter.detect_status(self.run), "failed")
+
+    def test_progress_ignores_partial_rows_and_reports_resume_origin(self):
+        path = self.run / "work/diagnostics.csv"
+        path.write_text("step,time_s,n\n1,0.0001,1\n2,0.0002,1\n3,0.00")
+        self.assertEqual(self.adapter.progress(self.run), {"done": 2, "total": 5, "unit": "step", "start": 0})
+        (self.run / "input/restart_source.json").write_text('{"step": 1}')
+        self.assertEqual(self.adapter.progress(self.run)["start"], 1)
+
+    def test_native_command_and_serial_guard(self):
+        self.assertEqual(self.adapter.build_command(SimpleNamespace(executable=Path("/a b/grain-sim")), self.run),
+                         ["/a b/grain-sim", "input/grain.toml"])
+        result = subprocess.run(["bash", "-c", "\n".join(self.adapter.job_prelude(self.run))],
+                                cwd=self.run, env={**os.environ, "SLURM_NTASKS": "2"}, capture_output=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"GRAIN is serial", result.stderr)
+
+    def test_bundled_skills_have_resolvable_references(self):
+        context = self.adapter.agent_context_dir()
+        for skill in ("grain-case-design", "grain-output-analysis"):
+            text = (context / "skills" / skill / "SKILL.md").read_text()
+            self.assertIn(f"name: {skill}", text)
+            self.assertTrue((context / "skills" / skill / "../../references/workflow.md").is_file())
+
+    @unittest.skipUnless(HAS_RUNOPS, "optional runops dependency not installed")
+    def test_render_freezes_parameters_and_toml_relative_outputs(self):
+        self.adapter.render_inputs({"run.steps": 9, "particles.positions[0][2]": 0.002}, self.run)
+        text = (self.run / "input/grain.toml").read_text()
+        config = tomllib.loads(text)
+        self.assertEqual(config["run"]["steps"], 9)
+        self.assertEqual(config["particles"]["positions"][0][2], 0.002)
+        self.assertEqual(config["output"]["particles_file"], "../work/particles.csv")
+        self.assertEqual(config["checkpoint"]["file"], "../work/checkpoint.bin")
+        self.assertTrue((self.run / "work/snapshots").is_dir())
+        self.assertNotIn(str(self.run), text)
+
+    @unittest.skipUnless(HAS_RUNOPS and EXECUTABLE, "set GRAIN_TEST_EXECUTABLE and install runops")
+    def test_solver_restart_survives_source_removal_and_run_move(self):
+        def execute(run):
+            result = subprocess.run([EXECUTABLE, "input/grain.toml"], cwd=run, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        self.adapter.render_inputs({}, self.run)
+        execute(self.run)
+        self.assertEqual(self.adapter.detect_status(self.run), "completed")
+        self.assertEqual(_checkpoint_step(self.run / "work/checkpoint.bin"), 5)
+        continued = self.make_run("continued")
+        self.adapter.render_inputs({"run.steps": 10}, continued)
+        self.adapter.extend_inputs(self.run, continued, {})
+        self.assertFalse((continued / "input/restart.bin").is_symlink())
+        with self.assertRaisesRegex(ValueError, "physics"):
+            changed = self.make_run("changed")
+            self.adapter.render_inputs({"run.dt": 2e-4}, changed)
+            self.adapter.extend_inputs(self.run, changed, {})
+        with self.assertRaisesRegex(ValueError, "cumulative"):
+            limited = self.make_run("limited")
+            self.adapter.render_inputs({}, limited)
+            self.adapter.extend_inputs(self.run, limited, {})
+        shutil.rmtree(self.run)
+        moved = continued.rename(self.root / "moved run")
+        execute(moved)
+        full = self.make_run("full")
+        self.adapter.render_inputs({"run.steps": 10}, full)
+        execute(full)
+        self.assertEqual((moved / "work/particles.csv").read_bytes(), (full / "work/particles.csv").read_bytes())
+        self.assertEqual(self.adapter.progress(moved), {"done": 10, "total": 10, "unit": "step", "start": 5})
+
+    @unittest.skipUnless(HAS_RUNOPS and EXECUTABLE, "set GRAIN_TEST_EXECUTABLE and install runops")
+    def test_real_template_step_limit_is_not_a_settled_packing(self):
+        (self.run / "input/grain.toml").write_text(self.adapter.case_template()["grain.toml"])
+        self.adapter.render_inputs({"run.steps": 10}, self.run)
+        result = subprocess.run([EXECUTABLE, "input/grain.toml"], cwd=self.run, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.adapter.detect_status(self.run), "failed")
+        self.assertEqual(self.adapter.summarize(self.run)["solver_status"], "max_steps")
+
+
+class FileCLI(unittest.TestCase):
+    def test_init_refuses_overwrite_and_direct_input_accepts_any_suffix(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "parameters"
+            self.assertEqual(main(["init", str(path)]), 0)
+            original = path.read_bytes()
+            with self.assertRaises(SystemExit):
+                main(["init", str(path)])
+            self.assertEqual(path.read_bytes(), original)
+            with patch("grain_dem.cli._runner", return_value="/bin/solver"), patch("grain_dem.cli.subprocess.call", return_value=7) as run:
+                self.assertEqual(main([str(path)]), 7)
+                run.assert_called_once_with(["/bin/solver", str(path)])
+
+    def test_sibling_runner_works_without_venv_on_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sibling = Path(directory) / "grain-sim"
+            sibling.write_text("#!/bin/sh\nexit 0\n")
+            sibling.chmod(0o755)
+            with patch.dict(os.environ, {"PATH": "", "GRAIN_EXECUTABLE": ""}), patch("grain_dem.cli.sys.executable", str(Path(directory) / "python")):
+                self.assertEqual(_runner(), str(sibling))
+                with self.assertRaises(ValueError):
+                    _runner("/missing/explicit-solver")
+
+
+if __name__ == "__main__":
+    unittest.main()

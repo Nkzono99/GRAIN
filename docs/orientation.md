@@ -1,6 +1,6 @@
 # 粒子の姿勢と保存
 
-PEM3D の内部接触形状は、中心座標と半径で表す解析的な真球です。
+GRAIN の内部接触形状は、中心座標と半径で表す解析的な真球です。
 メッシュの三角形を使って粒子同士の衝突を判定するモデルではありません。
 表示用メッシュは可視化時に作り、BEACH には球・床の形状定義を渡して表面パネルを生成します。
 
@@ -63,7 +63,7 @@ HTMLでは描画のちらつき回避のため目印だけを半径の0.1%外側
 DEMの粒径や統計値は変えません。旧形式では目印を付けず、姿勢未記録と表示します。
 新旧形式のフレームを混在させた姿勢アニメーションは拒否します。
 現在の BEACH 出力は中心・半径から球を生成するため、パネルの並びや表面の目印を
-この姿勢へ追従させる出力ではありません。粒子の姿勢は PEM3D の CSV / snapshot に残します。
+この姿勢へ追従させる出力ではありません。粒子の姿勢は GRAIN の CSV / snapshot に残します。
 
 ## 他の形状への適用範囲
 
@@ -112,14 +112,14 @@ release の検証と80球の再実行・描画は job 26707543、
 ```bash
 module switch SysG/2022 SysB/2022
 tssrun -p <queue> -t 0:20:00 --rsc p=1:t=2:c=2 bash -lc '
-  cd <work>/Github/PEM3D &&
+  cd <work>/Github/GRAIN &&
   export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 &&
   fpm test --compiler gfortran --profile release &&
   fpm run --compiler gfortran --profile release --runner "python3 tools/check_cli.py" &&
   .venv/bin/python -m unittest discover -s test/python -v &&
   fpm install --compiler gfortran --profile release --prefix .venv &&
   .venv/bin/python tools/replay_for_visualization.py validation/stage4/lunar80 work/lunar80-orientation-run \
-    --executable .venv/bin/pem3d-sim --snapshot-interval 5000 &&
+    --executable .venv/bin/grain-sim --snapshot-interval 5000 &&
   .venv/bin/python tools/visualize_packing.py work/lunar80-orientation-run work/lunar80-orientation-visualization
 '
 ```

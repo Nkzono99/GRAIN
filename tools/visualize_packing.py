@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Render a replay from replay_for_visualization.py as figures, HTML and video.
 
-Run on a compute node with PEM3D's visualization extra installed. Spheres retain
+Run on a compute node with GRAIN's visualization extra installed. Spheres retain
 their DEM radii and wrapped centers; no trajectory interpolation or radius
 shrink is used. Each particle's color follows its initial center height.
 """
@@ -11,14 +12,16 @@ from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
+
+from grain_dem.io import run_file
 import re
 import subprocess
 import tomllib
 
 import numpy as np
 
-from pem3d.analysis import domain_from_config, statistics
-from pem3d.io import read_contacts, read_particles, read_snapshot
+from grain_dem.analysis import domain_from_config, statistics
+from grain_dem.io import read_contacts, read_particles, read_snapshot
 
 
 @dataclass
@@ -38,7 +41,7 @@ class Trajectory:
 
 def read_trajectory(directory):
     directory = Path(directory)
-    config = tomllib.loads((directory / "pem3d.toml").read_text())
+    config = tomllib.loads(run_file(directory, "grain.toml").read_text())
     summary = json.loads((directory / "summary.json").read_text())
     initial = read_particles(directory / "initial.csv")
     final = read_particles(directory / "particles.csv")
@@ -71,7 +74,7 @@ def read_trajectory(directory):
         raise ValueError("Expected increasing diagnostic times")
     if abs(diagnostic["time_s"][-1] - end_time) > 1e-12:
         raise ValueError("Last diagnostic does not match the final time")
-    log = (directory / "pem3d.log").read_text()
+    log = run_file(directory, "grain.log").read_text()
     switch = re.search(r"Adhesion enabled after settling at step (\d+)", log)
     switch_time = int(switch.group(1)) * config["run"]["dt"] if switch else 0.0
     if config["deposition"]["mode"] == "settle_then_adhere" and switch is None:
@@ -113,7 +116,14 @@ def sphere_mesh(n_lat=10, n_lon=18):
 
 def phase(trajectory, time):
     if time >= trajectory.times[-1]:
-        return "Converged" if trajectory.summary["status"] == "converged" else "Step limit"
+        return {"converged": "Converged", "geometry_converged": "Geometry converged (spin retained)"}.get(
+            trajectory.summary["status"], "Step limit")
+    vibration = trajectory.config.get("vibration")
+    if vibration:
+        start = vibration.get("start_time", 0.0)
+        end = start + vibration.get("cycles", 10) / vibration["frequency_hz"]
+        if start <= time < end:
+            return ("Vibration" if any(vibration["amplitude"]) else "Waiting control") + " | adhesion OFF"
     return "Settling | adhesion OFF" if time < trajectory.switch_time else "Relaxation | adhesion ON"
 
 
@@ -126,7 +136,9 @@ def diagnostic_at(trajectory, time):
     if time == 0:
         return (0., 1., 0.)
     row = trajectory.diagnostics[np.argmin(abs(trajectory.diagnostics["time_s"]-time))]
-    return tuple(float(row[key]) for key in ("kinetic_energy_j", "force_ratio", "max_overlap_ratio"))
+    energy = ("translational_kinetic_energy_j" if trajectory.config["deposition"].get("kinetic_scope") == "translation"
+              else "kinetic_energy_j")
+    return tuple(float(row[key]) for key in (energy, "force_ratio", "max_overlap_ratio"))
 
 
 def style():
@@ -224,7 +236,7 @@ def render_static(trajectory, output):
             f"Bulk solid fraction: {stats['bulk_solid_fraction']:.4f}\n"
             f"Bulk coordination: {stats['bulk_coordination']:.3f}\n"
             f"Contacts, including floor: {summary['contacts']}\n"
-            f"Kinetic energy: {summary['kinetic_energy_j']:.2e} J")
+            f"Total kinetic energy: {summary['kinetic_energy_j']:.2e} J")
     fig.text(.68, .30, info, va="top", fontsize=11, linespacing=1.55)
     fig.suptitle(f"{len(radius)}-sphere packing · {phase(trajectory, trajectory.times[-1]).lower()} "
                  f"at {trajectory.times[-1]*1e3:.1f} ms", fontsize=18, y=.97)
@@ -255,6 +267,9 @@ def render_static(trajectory, output):
 def diagnostic_axes(fig, trajectory, bounds, *, movie=False):
     keys = ["kinetic_energy_j", "force_ratio", "max_overlap_ratio"]
     labels = ["Kinetic energy [J]", "Max force / torque\nresidual", "Max overlap / radius"]
+    if trajectory.config["deposition"].get("kinetic_scope") == "translation":
+        keys[0] = "translational_kinetic_energy_j"
+        labels[0] = "Translational energy [J]"
     limits = [(1e-27, 1e-9), (1e-6, 1e5), (1e-7, .1)]
     cfg = trajectory.config["deposition"]
     before = [cfg["pre_adhesion_kinetic_tolerance"], cfg["pre_adhesion_force_tolerance"], cfg["overlap_tolerance"]]
@@ -315,7 +330,7 @@ def render_movie(trajectory, output, fps):
     balls, polygons, _ = add_balls(ax, trajectory, 0, full_height=True)
     bounds = [[.74, .66, .23, .19], [.74, .40, .23, .19], [.74, .14, .23, .19]]
     _, cursors, markers = diagnostic_axes(fig, trajectory, bounds, movie=True)
-    fig.suptitle(f"PEM3D · {len(trajectory.ids)} spheres settling under gravity", fontsize=18, y=.97)
+    fig.suptitle(f"GRAIN · {len(trajectory.ids)} spheres settling under gravity", fontsize=18, y=.97)
     title = fig.text(.04, .89, "", fontsize=13, weight="bold")
     lengths, _, _ = domain_from_config(trajectory.config)
     slowdown = 1/(fps*np.median(np.diff(trajectory.times)))
@@ -384,7 +399,7 @@ def main():
         render_html(trajectory, args.output)
     if not args.skip_animation:
         render_movie(trajectory, args.output, args.fps)
-    inputs = ["pem3d.toml", "initial.csv", "particles.csv", "contacts.csv", "summary.json", "diagnostics.csv"]
+    inputs = [run_file(args.trajectory, "grain.toml").name, "initial.csv", "particles.csv", "contacts.csv", "summary.json", "diagnostics.csv"]
     receipt = {
         "source": str(args.trajectory.resolve()), "frames": len(trajectory.times),
         "first_time_s": float(trajectory.times[0]), "last_time_s": float(trajectory.times[-1]),

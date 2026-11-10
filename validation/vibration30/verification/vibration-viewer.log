@@ -1,0 +1,12 @@
+test_body_vectors_rotate_in_world_frame (test_visualization.Visualization.test_body_vectors_rotate_in_world_frame) ... ok
+test_changed_particle_radius_is_rejected (test_visualization.Visualization.test_changed_particle_radius_is_rejected) ... ok
+test_frames_include_real_initial_and_final_states (test_visualization.Visualization.test_frames_include_real_initial_and_final_states) ... ok
+test_orientation_frames_and_missing_or_conflicting_orientation (test_visualization.Visualization.test_orientation_frames_and_missing_or_conflicting_orientation) ... ok
+test_snapshot_after_final_time_is_rejected (test_visualization.Visualization.test_snapshot_after_final_time_is_rejected) ... ok
+test_sphere_is_closed_and_outward (test_visualization.Visualization.test_sphere_is_closed_and_outward) ... ok
+test_vibration_and_geometry_stop_labels_preserve_spin_distinction (test_visualization.Visualization.test_vibration_and_geometry_stop_labels_preserve_spin_distinction) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.071s
+
+OK

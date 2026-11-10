@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 import csv
 from pathlib import Path
 import struct
@@ -7,9 +8,9 @@ import unittest
 
 import numpy as np
 
-from pem3d.io import Packing, read_particles, read_contacts, read_snapshot
-from pem3d.analysis import height_profile, overlap_metrics, coordination, vertical_exposure
-from pem3d.export import export_beach, dumps_toml
+from grain_dem.io import Packing, read_particles, read_contacts, read_snapshot
+from grain_dem.analysis import height_profile, overlap_metrics, coordination, vertical_exposure
+from grain_dem.export import export_beach, dumps_toml
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -55,7 +56,7 @@ class Products(unittest.TestCase):
         floor = template["mesh"]["parts"][0]["center"][2]
         lengths = template["domain"]["box_max"][:2]+[0]
         config = {"domain": {"lengths": lengths, "periodic_axes": ["x", "y"], "floor_offset": floor}}
-        # Go through PEM3D's public CSV reader as required by V9.
+        # Go through GRAIN's public CSV reader as required by V9.
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/"particles.csv"
             with path.open("w", newline="") as stream:

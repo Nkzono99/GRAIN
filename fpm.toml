@@ -1,9 +1,9 @@
-name = "pem3d"
+name = "grain"
 version = "0.1.0"
-license = "MIT"
-author = "PEM3D contributors"
-maintainer = "PEM3D contributors"
-description = "Three-dimensional spherical-particle DEM for regolith packing"
+license = "MPL-2.0 AND MIT"
+author = "GRAIN contributors"
+maintainer = "GRAIN contributors"
+description = "GRAIN: Granular Regolith Assembly and Interaction Numerics"
 
 [build]
 auto-executables = false
@@ -19,6 +19,6 @@ source-form = "free"
 toml-f = { git = "https://github.com/toml-f/toml-f.git", tag = "v0.5.1" }
 
 [[executable]]
-name = "pem3d-sim"
+name = "grain-sim"
 source-dir = "app"
-main = "pem3d.f90"
+main = "grain.f90"

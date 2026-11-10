@@ -35,7 +35,7 @@ SysG / SysC では利用可能なキューが表示されず、SysB では `<que
 ```bash
 module switch SysG/2022 SysB/2022
 tssrun -p <queue> -t 0:10:00 --rsc p=1:t=2:c=2 bash -lc '
-  cd <work>/Github/PEM3D &&
+  cd <work>/Github/GRAIN &&
   OMP_NUM_THREADS=2 fpm build --compiler gfortran --profile debug \
     --flag "-Wall -Wextra -Wimplicit-interface -fcheck=all -fbacktrace"
 '
@@ -46,7 +46,7 @@ tssrun -p <queue> -t 0:10:00 --rsc p=1:t=2:c=2 bash -lc '
 ```bash
 module switch SysG/2022 SysB/2022
 tssrun -p <queue> -t 0:10:00 --rsc p=1:t=2:c=2 bash -lc '
-  cd <work>/Github/PEM3D &&
+  cd <work>/Github/GRAIN &&
   export OMP_NUM_THREADS=2 &&
   fpm test --compiler gfortran --profile debug \
     --flag "-Wall -Wextra -Wimplicit-interface -fcheck=all -fbacktrace" &&
@@ -67,7 +67,7 @@ CLI のループ変数を 64 bit に変更した。変更後に両 profile の C
 ```bash
 module switch SysG/2022 SysB/2022
 tssrun -p <queue> -t 0:05:00 --rsc p=1:t=2:c=2 bash -lc '
-  cd <work>/Github/PEM3D &&
+  cd <work>/Github/GRAIN &&
   export OMP_NUM_THREADS=2 &&
   fpm run --compiler gfortran --profile debug \
     --flag "-Wall -Wextra -Wimplicit-interface -fcheck=all -fbacktrace" \

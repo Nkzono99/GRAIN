@@ -1,0 +1,185 @@
+[  0%]                   pem3d_io.f90
+[ 25%]                   pem3d_io.f90  done.
+[ 25%]                     libpem3d.a
+[ 25%]                      pem3d.f90
+[ 50%]                     libpem3d.a  done.
+[ 75%]                      pem3d.f90  done.
+[ 75%]                      pem3d-sim
+[100%]                      pem3d-sim  done.
+[100%] Project compiled successfully.
+test_absolute_output (__main__.CommandLineTests) ... ok
+test_adhesion_is_not_silently_ignored (__main__.CommandLineTests) ... ok
+test_checkpoint_preserves_contact_history (__main__.CommandLineTests) ... ok
+test_checkpoint_rejects_invalid_orientation_even_with_valid_checksum (__main__.CommandLineTests) ... ok
+test_coincident_particles_fail (__main__.CommandLineTests) ... ok
+test_deposition_convergence_and_adhesion_switch (__main__.CommandLineTests) ... ok
+test_elastic_collision (__main__.CommandLineTests) ... ok
+test_extreme_radius_spreads_and_clipped_centers (__main__.CommandLineTests) ... ok
+test_free_fall_csv_and_repeatability (__main__.CommandLineTests) ... ok
+test_geometry_convergence_retains_unconstrained_spin (__main__.CommandLineTests) ... ok
+test_help_and_usage (__main__.CommandLineTests) ... ok
+test_histogram_radius_weights_and_bounds (__main__.CommandLineTests) ... ok
+test_initial_orientation_and_snapshot_csv_agree (__main__.CommandLineTests) ... ok
+test_invalid_deposition_and_cohesion_parameters (__main__.CommandLineTests) ... ok
+test_invalid_radius_distributions (__main__.CommandLineTests) ... ok
+test_invalid_toml_is_rejected (__main__.CommandLineTests) ... ok
+test_legacy_checkpoint_reports_missing_orientation (__main__.CommandLineTests) ... ok
+test_lognormal_radius_clipping (__main__.CommandLineTests) ... ok
+test_max_steps_is_not_convergence (__main__.CommandLineTests) ... ok
+test_missing_input (__main__.CommandLineTests) ... ok
+test_normal_radius_clip_and_truncate (__main__.CommandLineTests) ... ok
+test_output_error (__main__.CommandLineTests) ... ok
+test_periodic_and_floor_contacts_csv (__main__.CommandLineTests) ... ok
+test_periodic_floor_evolution (__main__.CommandLineTests) ... ok
+test_periodic_free_motion (__main__.CommandLineTests) ... ok
+test_polydisperse_explicit_radii (__main__.CommandLineTests) ... ok
+test_radius_distribution_examples (__main__.CommandLineTests) ... ok
+test_rain_seed_and_restart (__main__.CommandLineTests) ... ok
+test_truncated_lognormal_statistics_and_narrow_bounds (__main__.CommandLineTests) ... ok
+test_uniform_and_loguniform_radius_statistics (__main__.CommandLineTests) ... ok
+test_unsupported_physics_is_rejected (__main__.CommandLineTests) ... ok
+test_vibration_restart_during_ramp (__main__.CommandLineTests) ... ok
+test_zero_amplitude_control_delays_adhesion_and_convergence (__main__.CommandLineTests) ... ok
+test_zero_steps (__main__.CommandLineTests) ... ok
+
+----------------------------------------------------------------------
+Ran 34 tests in 4.767s
+
+OK
+[  0%]           pem3d_deposition.f90
+[  0%]                   pem3d_io.f90
+[  6%]                   pem3d_io.f90  done.
+[ 12%]           pem3d_deposition.f90  done.
+[ 12%]               pem3d_config.f90
+[ 12%]           pem3d_checkpoint.f90
+[ 18%]           pem3d_checkpoint.f90  done.
+[ 25%]               pem3d_config.f90  done.
+[ 25%]                     libpem3d.a
+[ 25%]                test_config.f90
+[ 31%]                     libpem3d.a  done.
+[ 31%]                      pem3d.f90
+[ 37%]                test_config.f90  done.
+[ 43%]                      pem3d.f90  done.
+[ 43%]                    test_config
+[ 43%]                 test_free_fall
+[ 50%]                    test_config  done.
+[ 50%]               test_oblique_maw
+[ 56%]                 test_free_fall  done.
+[ 56%]                test_integrator
+[ 62%]               test_oblique_maw  done.
+[ 62%]          test_contact_geometry
+[ 68%]                test_integrator  done.
+[ 68%]              test_dem_dynamics
+[ 75%]          test_contact_geometry  done.
+[ 75%]          test_adhesion_rolling
+[ 81%]              test_dem_dynamics  done.
+[ 81%]                 test_vibration
+[ 87%]          test_adhesion_rolling  done.
+[ 87%]                      pem3d-sim
+[ 93%]                 test_vibration  done.
+[100%]                      pem3d-sim  done.
+[100%] Project compiled successfully.
+PASS: TOML schema, defaults, types, sizes, finite values and paths
+PASS: free fall, arbitrary gravity, inertial motion, spin and energy
+V2 psi_in, psi_out, Maw, error:     0.250000    0.041731    0.030000    0.011731
+V2 psi_in, psi_out, Maw, error:     0.500000    0.048079    0.060000   -0.011921
+V2 psi_in, psi_out, Maw, error:     1.000000   -0.059464   -0.050000   -0.009464
+V2 psi_in, psi_out, Maw, error:     1.500000   -0.428047   -0.450000    0.021953
+V2 psi_in, psi_out, Maw, error:     2.000000   -0.837266   -0.880000    0.042734
+V2 psi_in, psi_out, Maw, error:     2.500000   -1.162345   -1.180000    0.017655
+V2 psi_in, psi_out, Maw, error:     3.000000   -1.379725   -1.400000    0.020275
+V2 psi_in, psi_out, Maw, error:     3.500000   -1.477346   -1.480000    0.002654
+V2 psi_in, psi_out, Maw, error:     4.000000   -1.436498   -1.450000    0.013502
+V2 psi_in, psi_out, Maw, error:     4.500000   -1.217557   -1.220000    0.002443
+V2 psi_in, psi_out, Maw, error:     4.765000   -0.999620   -1.000000    0.000380
+V2 psi_in, psi_out, Maw, error:     5.500000   -0.264640   -0.265000    0.000360
+PASS: solid spheres, impulses, world-frame quaternion integration and insertion
+V5 maximum relative internal-energy error:   9.6023E-13
+PASS: cells, CSR, forces/torques, history rotation/reset and V5 periodic continuity/energy
+V1 hertz: e=  1.0000E+00 duration=  6.7633E-06 max_overlap=  4.5958E-08
+V1 linear: e=  1.0000E+00 duration=  2.5993E-06 max_overlap=  1.6548E-08
+V1 hertz: e=  9.0220E-01 duration=  6.8394E-06 max_overlap=  4.4104E-08
+V1 linear: e=  8.0814E-01 duration=  2.6058E-06 max_overlap=  1.4876E-08
+V4 normalized maximum position/velocity errors:   2.2209E-06  2.4298E-06
+V2 outgoing vx, vz, wy:   9.6000E-01  1.0000E-01  9.9974E-02
+V3 rolling=F speed=  1.0091E+00
+V3 rolling=T speed=  7.1428E-03
+PASS: V1, V2 sliding limit, V3 (no rolling resistance), V4 and tangential integration
+V6 constant pull-off=  4.7124E-02
+V6 jkr pull-off=  4.7124E-02
+V6 vin/vcrit= 0.8 escaped=F vcrit=  2.1556E-03
+V6 vin/vcrit= 1.2 escaped=T vcrit=  2.1556E-03
+V6 constant vin/vcrit= 0.8 escaped=F vcrit=  2.9003E-03
+V6 constant vin/vcrit= 1.2 escaped=T vcrit=  2.9003E-03
+V3 EPSD final speed=  2.5194E-13
+PASS: V3 EPSD/static rolling, V6 pull-off and constant/JKR stick-bounce
+PASS: smooth box motion, inertial-force sign and free/contact second-order integration
+Project is up to date
+test_absolute_output (__main__.CommandLineTests) ... ok
+test_adhesion_is_not_silently_ignored (__main__.CommandLineTests) ... ok
+test_checkpoint_preserves_contact_history (__main__.CommandLineTests) ... ok
+test_checkpoint_rejects_invalid_orientation_even_with_valid_checksum (__main__.CommandLineTests) ... ok
+test_coincident_particles_fail (__main__.CommandLineTests) ... ok
+test_deposition_convergence_and_adhesion_switch (__main__.CommandLineTests) ... ok
+test_elastic_collision (__main__.CommandLineTests) ... ok
+test_extreme_radius_spreads_and_clipped_centers (__main__.CommandLineTests) ... ok
+test_free_fall_csv_and_repeatability (__main__.CommandLineTests) ... ok
+test_geometry_convergence_retains_unconstrained_spin (__main__.CommandLineTests) ... ok
+test_help_and_usage (__main__.CommandLineTests) ... ok
+test_histogram_radius_weights_and_bounds (__main__.CommandLineTests) ... ok
+test_initial_orientation_and_snapshot_csv_agree (__main__.CommandLineTests) ... ok
+test_invalid_deposition_and_cohesion_parameters (__main__.CommandLineTests) ... ok
+test_invalid_radius_distributions (__main__.CommandLineTests) ... ok
+test_invalid_toml_is_rejected (__main__.CommandLineTests) ... ok
+test_legacy_checkpoint_reports_missing_orientation (__main__.CommandLineTests) ... ok
+test_lognormal_radius_clipping (__main__.CommandLineTests) ... ok
+test_max_steps_is_not_convergence (__main__.CommandLineTests) ... ok
+test_missing_input (__main__.CommandLineTests) ... ok
+test_normal_radius_clip_and_truncate (__main__.CommandLineTests) ... ok
+test_output_error (__main__.CommandLineTests) ... ok
+test_periodic_and_floor_contacts_csv (__main__.CommandLineTests) ... ok
+test_periodic_floor_evolution (__main__.CommandLineTests) ... ok
+test_periodic_free_motion (__main__.CommandLineTests) ... ok
+test_polydisperse_explicit_radii (__main__.CommandLineTests) ... ok
+test_radius_distribution_examples (__main__.CommandLineTests) ... ok
+test_rain_seed_and_restart (__main__.CommandLineTests) ... ok
+test_truncated_lognormal_statistics_and_narrow_bounds (__main__.CommandLineTests) ... ok
+test_uniform_and_loguniform_radius_statistics (__main__.CommandLineTests) ... ok
+test_unsupported_physics_is_rejected (__main__.CommandLineTests) ... ok
+test_vibration_restart_during_ramp (__main__.CommandLineTests) ... ok
+test_zero_amplitude_control_delays_adhesion_and_convergence (__main__.CommandLineTests) ... ok
+test_zero_steps (__main__.CommandLineTests) ... ok
+
+----------------------------------------------------------------------
+Ran 34 tests in 4.277s
+
+OK
+test_coordination_excludes_floor_and_counts_pair_twice (test_products.Products.test_coordination_excludes_floor_and_counts_pair_twice) ... ok
+test_csv_orientation_and_legacy_products (test_products.Products.test_csv_orientation_and_legacy_products) ... ok
+test_empty_contact_csv (test_products.Products.test_empty_contact_csv) ... ok
+test_exact_sphere_slice_volumes (test_products.Products.test_exact_sphere_slice_volumes) ... ok
+test_invalid_particle_ids_and_finite_values (test_products.Products.test_invalid_particle_ids_and_finite_values) ... ok
+test_large_overlap_rejected (test_products.Products.test_large_overlap_rejected) ... ok
+test_periodic_overlap_and_uniform_shrink (test_products.Products.test_periodic_overlap_and_uniform_shrink) ... ok
+test_snapshot_both_endiannesses_and_truncation (test_products.Products.test_snapshot_both_endiannesses_and_truncation) ... ok
+test_snapshot_v2_orientations_and_corrupt_values (test_products.Products.test_snapshot_v2_orientations_and_corrupt_values) ... ok
+test_v9_regolith3_round_trip (test_products.Products.test_v9_regolith3_round_trip) ... ok
+test_vertical_exposure_handles_periodic_shadow (test_products.Products.test_vertical_exposure_handles_periodic_shadow) ... ok
+test_only_new_orientation_columns_may_differ_from_legacy (test_replay.Replay.test_only_new_orientation_columns_may_differ_from_legacy) ... ok
+test_body_vectors_rotate_in_world_frame (test_visualization.Visualization.test_body_vectors_rotate_in_world_frame) ... ok
+test_changed_particle_radius_is_rejected (test_visualization.Visualization.test_changed_particle_radius_is_rejected) ... ok
+test_frames_include_real_initial_and_final_states (test_visualization.Visualization.test_frames_include_real_initial_and_final_states) ... ok
+test_orientation_frames_and_missing_or_conflicting_orientation (test_visualization.Visualization.test_orientation_frames_and_missing_or_conflicting_orientation) ... ok
+test_snapshot_after_final_time_is_rejected (test_visualization.Visualization.test_snapshot_after_final_time_is_rejected) ... ok
+test_sphere_is_closed_and_outward (test_visualization.Visualization.test_sphere_is_closed_and_outward) ... ok
+test_vibration_and_geometry_stop_labels_preserve_spin_distinction (test_visualization.Visualization.test_vibration_and_geometry_stop_labels_preserve_spin_distinction) ... ok
+
+----------------------------------------------------------------------
+Ran 19 tests in 0.131s
+
+OK
+Project is up to date
+ + mkdir -p work/vibration30/build-geometry/bin
+# Update: build/gfortran_C983BD113DCA31CD/app/pem3d-sim -> work/vibration30/build-geometry/bin
+Project is up to date
+# Update: build/gfortran_C983BD113DCA31CD/app/pem3d-sim -> .venv/bin

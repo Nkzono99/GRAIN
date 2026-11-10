@@ -1,5 +1,13 @@
 # 入出力
 
+箱・床の時間依存の並進は `[vibration]` で指定します。
+amplitude、frequency_hz、start_time、cycles、ramp_cycles の定義と診断列は
+[振動の設定](vibration.md) を参照してください。
+
+`deposition.kinetic_scope="translation"` は並進だけでエネルギーの静止条件を判定し、
+`summary.status="geometry_converged"` を出力します。既定値 `"total"` は従来どおり
+並進＋回転を判定します。詳細は [静止判定](deposition.md#停止条件) を参照してください。
+
 この入力スキーマは自由落下、接触運動、堆積生成を対象にします。
 未対応の節・キーと誤字はエラーにします。値の型、配列長、
 有限性を検査し、入力エラー時は計算と出力を行わず非ゼロで終了します。

@@ -1,12 +1,12 @@
-! SPDX-License-Identifier: MIT
+! SPDX-License-Identifier: MPL-2.0
 program test_contact_geometry
-  use pem3d_kinds, only: dp, i64, pi
-  use pem3d_particles, only: particles_t, initialize_particles
-  use pem3d_domain, only: domain_t, wrap_particles
-  use pem3d_contacts, only: contacts_t, rebuild_contacts
-  use pem3d_contact_force, only: contact_model_t, update_forces
-  use pem3d_integrator, only: step_dem
-  use pem3d_vectors, only: norm, cross, transport_tangent
+  use grain_kinds, only: dp, i64, pi
+  use grain_particles, only: particles_t, initialize_particles
+  use grain_domain, only: domain_t, wrap_particles
+  use grain_contacts, only: contacts_t, rebuild_contacts
+  use grain_contact_force, only: contact_model_t, update_forces
+  use grain_integrator, only: step_dem
+  use grain_vectors, only: norm, cross, transport_tangent
   use test_support, only: check, close_to, no_error
   implicit none
 

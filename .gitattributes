@@ -1,0 +1,2 @@
+# Keep captured diagnostics verbatim, including their formatting whitespace.
+validation/**/verification/*.log -whitespace

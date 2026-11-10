@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Run the actual executable against isolated cases using only the standard library.
 
 Usage: fpm run --runner 'python3 tools/check_cli.py'
@@ -23,7 +24,7 @@ HEADER = ["id", "x", "y", "z", "r", "vx", "vy", "vz", "wx", "wy", "wz", "qw", "q
 
 class CommandLineTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix="pem3d-test-")
+        self.temporary = tempfile.TemporaryDirectory(prefix="grain-test-")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.case = self.root / "case with spaces"
@@ -228,6 +229,74 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(count, 1)
         self.assertAlmostEqual(time, step*1e-7)
         self.assertEqual(len(snapshot), 152)
+
+    def test_geometry_convergence_retains_unconstrained_spin(self):
+        source = (EXAMPLE.parent / 'lunar80.toml').read_text().split('[checkpoint]')[0]
+        source = source.replace('count = 80', 'count = 1').replace('steps = 5000000', 'steps = 40000')
+        source = source.replace('height = 1e-4', 'height = 1e-8')
+        source = source.replace('check_interval = 1000', 'check_interval = 50').replace('quiet_checks = 20', 'quiet_checks = 5')
+        for scope, status in [('total', 'max_steps'), ('translation', 'geometry_converged')]:
+            with self.subTest(scope=scope):
+                case = source.replace('[deposition]', f'[deposition]\nkinetic_scope="{scope}"')
+                self.config.write_text(case.replace('steps = 40000', 'steps = 0') +
+                                       '\n[checkpoint]\nfile="spin.bin"\n')
+                self.invoke(self.config)
+                # Seed a physical, free spin about the horizontal floor's normal.
+                # Locate the unique position vector so this fixture is independent
+                # of the compiler's derived-type storage layout.
+                data = bytearray((self.case/'spin.bin').read_bytes())
+                position = struct.pack('=3d', *(float(self.rows()[0][k]) for k in ('x','y','z')))
+                self.assertEqual(data.count(position), 1)
+                offset = data.index(position)+48  # position[3], velocity[3], omega[3]
+                self.assertEqual(data[offset:offset+24], struct.pack('=3d',0.,0.,0.))
+                data[offset:offset+24] = struct.pack('=3d',0.,0.,10.)
+                data[-8:] = struct.pack('=q', zlib.adler32(data[:-8]))
+                (self.case/'spin.bin').write_bytes(data)
+                self.config.write_text(case+'\n[checkpoint]\nrestart="spin.bin"\n')
+                self.invoke(self.config)
+                summary = json.loads((self.case/'summary.json').read_text())
+                self.assertEqual(summary['status'],status)
+                self.assertEqual(summary['kinetic_scope'],scope)
+                self.assertGreater(summary['rotational_kinetic_energy_j'],1e-20)
+                self.assertAlmostEqual(float(self.rows()[0]['wz']),10.,delta=1e-12)
+                if scope == 'translation':
+                    self.assertLessEqual(summary['translational_kinetic_energy_j'],1e-20)
+                    self.assertLessEqual(summary['force_ratio'],1e-3)
+        self.config.write_text(source.replace('[deposition]','[deposition]\nkinetic_scope="invalid"'))
+        self.assertIn('kinetic_scope',self.invoke(self.config,success=False).stderr)
+
+    def test_vibration_restart_during_ramp(self):
+        source = EXAMPLE.read_text() + ('\n[vibration]\namplitude=[1e-7,0,3e-7]\n'
+            'frequency_hz=500\nstart_time=0.002\ncycles=2\nramp_cycles=1\n')
+        self.config.write_text(source)
+        self.invoke(self.config)
+        expected = self.output.read_bytes()
+        self.config.write_text(source.replace('steps = 1000', 'steps = 350') +
+                               '\n[checkpoint]\nfile="vibration.bin"\n')
+        self.invoke(self.config)
+        self.config.write_text(source + '\n[checkpoint]\nrestart="vibration.bin"\n')
+        self.invoke(self.config)
+        self.assertEqual(self.output.read_bytes(), expected)
+        self.config.write_text(source.replace('frequency_hz=500', 'frequency_hz=400') +
+                               '\n[checkpoint]\nrestart="vibration.bin"\n')
+        self.assertIn('checkpoint', self.invoke(self.config, success=False).stderr)
+
+    def test_zero_amplitude_control_delays_adhesion_and_convergence(self):
+        source = (EXAMPLE.parent / 'lunar80.toml').read_text().split('[checkpoint]')[0]
+        source = source.replace('count = 80', 'count = 1').replace('steps = 5000000', 'steps = 40000')
+        source = source.replace('height = 1e-4', 'height = 1e-8')
+        source = source.replace('check_interval = 1000', 'check_interval = 50').replace('quiet_checks = 20', 'quiet_checks = 5')
+        source += ('\n[vibration]\namplitude=[0,0,0]\nfrequency_hz=2000\n'
+                   'start_time=0.001\ncycles=2\nramp_cycles=1\n')
+        self.config.write_text(source)
+        self.invoke(self.config)
+        summary = json.loads((self.case / 'summary.json').read_text())
+        self.assertEqual(summary['status'], 'converged')
+        self.assertGreater(summary['steps'], 20000)
+        with (self.case / 'diagnostics.csv').open() as stream:
+            diagnostic = list(csv.DictReader(stream))
+        self.assertTrue(all(int(row['adhesion_active']) == 0 for row in diagnostic if float(row['time_s']) < 0.002))
+        self.assertTrue(all(float(row['box_az_m_s2']) == 0 for row in diagnostic))
 
     def test_initial_orientation_and_snapshot_csv_agree(self):
         source = EXAMPLE.read_text().replace('[output]',

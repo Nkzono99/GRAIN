@@ -1,4 +1,4 @@
-# PEM3D 開発計画
+# GRAIN 開発計画
 
 3 次元の個別要素法（DEM）で、球形粒子を不規則に堆積させる simulator を新しく作る。
 2 次元版 PEM と、その発展版である高橋さんの修士研究の DEM（`dem_valid.f90`）を出発点にする。
@@ -30,13 +30,15 @@
 - **電荷:** 粒子電荷のクーロン力（カットオフ、シフト力、セル法）。
 - **入出力など:** 半径と電荷の分布（一様、正規、対数正規、指数、二峰、ファイル）、checkpoint、key-value 形式の入力ファイル。
 
-**License の扱い。** コードは MIT の `dem_valid.f90` から移す。PEM3D の `LICENSE` は MIT にして、元の著作権表示（Copyright (c) 2026 Shota Takahashi）を残す。
+**License の扱い。** GRAIN独自コードはMPL-2.0とし、本文を `LICENSE` に置く。
+MITの `dem_valid.f90` から移した `src/grain_contact_force.f90` はMITを維持し、
+元の著作権表示（Copyright (c) 2026 Shota Takahashi）と許諾本文を `LICENSES/MIT-Takahashi.txt` に残す。
 移したファイルの先頭にも出典を書く。LICENSE の無い PEM（2D）のリポジトリからは直接コードを取らない。
 高橋さんと研究室には、3D 化することと出典の書き方を一言伝えておく。
 
 ## 3. 2D から 3D で変わること
 
-| 項目 | 2D（dem_valid） | 3D（PEM3D） |
+| 項目 | 2D（dem_valid） | 3D（GRAIN） |
 |---|---|---|
 | 状態量 | x, z, 回転角 1 個 | x, y, z、角速度ベクトル ω、姿勢の単位クォータニオン q（回転記録・可視化用） |
 | 接線の履歴 | スカラーのばね力を粒子 i の接触スロットに保存 | 接平面内の **3 次元ベクトル**。法線が回転したら接平面へ射影し直して回す（Luding 2008）。**粒子対 (i, j, 周期像) をキーにして保存する** |
@@ -104,7 +106,7 @@ V9 は Python の product test で実行する。条件・合格基準は検証�
 | V6 | 付着 | 準静的な引き剥がし力が F_c と一致。一定力則の減衰振動解と弾性 JKR のエネルギー障壁による捕獲速度。Thornton & Ning (1998) の塑性部分は対象外 |
 | V7 | 充填の基準値 | 摩擦なしの単分散で充填率 約 0.64・配位数 約 6。摩擦ありで 0.55〜0.60・配位数 約 4〜4.5（Silbert et al. 2002、Song et al. 2008） |
 | V8 | 2D との一致 | 粒子を y 方向に並べない単層の条件で、2D の安息角や充填と比べる（任意） |
-| V9 | BEACH への受け渡し | 規則配置（regolith3）を PEM3D の出力形式で書き、BEACH の入力に変換して、今の case の球の位置と一致する |
+| V9 | BEACH への受け渡し | 規則配置（regolith3）を GRAIN の出力形式で書き、BEACH の入力に変換して、今の case の球の位置と一致する |
 
 V7 は既存の 3D DEM（LAMMPS の granular package など）で同じ条件を回して比べてもよい。
 
@@ -115,11 +117,11 @@ V7 は既存の 3D DEM（LAMMPS の granular package など）で同じ条件を
   - 最終状態: `particles.csv`（id、x, y, z、r、速度、角速度、姿勢 qw,qx,qy,qz）と `contacts.csv`（i、j、周期像のずれ、法線ベクトル、食い込み、法線力、接線力）。
   - 途中の snapshot は binary か HDF5 にする。
   - checkpoint（2D の仕組みを引き継ぐ）。
-- **Python（`python/pem3d/`）:** 読み込み、充填率と配位数の高さ分布、3D 表示、`pem3d export-beach`。
+- **Python（`python/grain_dem/`）:** 読み込み、充填率と配位数の高さ分布、3D 表示、`grain export-beach`。
 
 ## 9. BEACH との接続で決めること
 
-- **出力形式:** BEACH の入力は `[[mesh.parts]]` の `kind = "sphere"`（`radius`、`center`）、床の `kind = "plane"`、`[domain]` の `periodic_axes` と `boundary = "periodic2"`。PEM3D はこの形の TOML 断片を出す。
+- **出力形式:** BEACH の入力は `[[mesh.parts]]` の `kind = "sphere"`（`radius`、`center`）、床の `kind = "plane"`、`[domain]` の `periodic_axes` と `boundary = "periodic2"`。GRAIN はこの形の TOML 断片を出す。
 - **境界を横切る球:** 今の regolith3 の case でも球は周期境界を横切っている（中心 24.7 µm、半径 35 µm）。BEACH 側の扱いは既にある形のまま使える。
 - **接点の扱い:** DEM の配置は接点で少し食い込む。BEACH には次のどちらかで渡す。接点まわりの分割が力に効くことは dust_charging の analysis/contact-mesh-convergence-20261104 にあるので、それを見て決める。
   - (a) 食い込みを 10⁻³ R 以下に抑えてそのまま渡す。
@@ -171,25 +173,26 @@ V7 は既存の 3D DEM（LAMMPS の granular package など）で同じ条件を
 ## 11. リポジトリの構成（案）
 
 ```
-PEM3D/
+GRAIN/
 ├── fpm.toml
-├── LICENSE                 MIT（元の著作権表示を含む）
-├── app/pem3d.f90           実行ファイルの入口
+├── LICENSE                 MPL-2.0
+├── LICENSES/MIT-Takahashi.txt  移植ファイルのMIT本文・著作権表示
+├── app/grain.f90           実行ファイルの入口
 ├── src/
-│   ├── pem3d_kinds.f90
-│   ├── pem3d_config.f90    TOML の読み込みと検証
-│   ├── pem3d_particles.f90 状態量（SoA、allocatable）
-│   ├── pem3d_cells.f90     セル法と周期像
-│   ├── pem3d_contacts.f90  粒子対の一覧と接線の履歴
-│   ├── pem3d_contact_force.f90
-│   ├── pem3d_adhesion.f90
-│   ├── pem3d_walls.f90
-│   ├── pem3d_integrator.f90
-│   ├── pem3d_deposition.f90
-│   ├── pem3d_io.f90
-│   └── pem3d_checkpoint.f90
+│   ├── grain_kinds.f90
+│   ├── grain_config.f90    TOML の読み込みと検証
+│   ├── grain_particles.f90 状態量（SoA、allocatable）
+│   ├── grain_cells.f90     セル法と周期像
+│   ├── grain_contacts.f90  粒子対の一覧と接線の履歴
+│   ├── grain_contact_force.f90
+│   ├── grain_adhesion.f90
+│   ├── grain_walls.f90
+│   ├── grain_integrator.f90
+│   ├── grain_deposition.f90
+│   ├── grain_io.f90
+│   └── grain_checkpoint.f90
 ├── test/                   単体試験と V1〜V9
-├── python/pem3d/           読み込み、図、BEACH への出力
+├── python/grain_dem/           読み込み、図、BEACH への出力
 ├── examples/
 └── docs/
 ```
@@ -201,7 +204,7 @@ PEM3D/
 3. **目標の充填率と粒径分布:** 0.48 と、切り詰めた分布の範囲。
 4. **出典の書き方:** 高橋さんと研究室への連絡。
 
-リポジトリは github.com/Nkzono99/PEM3D（private）に置く（2026-11-09 決定）。
+リポジトリは github.com/Nkzono99/GRAIN（private）に置く（2026-11-09 決定）。
 
 ## 参考文献
 

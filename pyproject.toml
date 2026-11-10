@@ -1,21 +1,31 @@
 [build-system]
-requires = ["setuptools>=64"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "pem3d"
+name = "grain-dem"
 version = "0.1.0"
-description = "Spherical DEM packing analysis and BEACH export"
+description = "GRAIN: Granular Regolith Assembly and Interaction Numerics"
 requires-python = ">=3.11"
 dependencies = ["numpy>=1.24"]
-license = {text = "MIT"}
+license = "MPL-2.0 AND MIT"
+license-files = ["LICENSE", "LICENSES/*.txt", "NOTICE"]
 
 [project.optional-dependencies]
 plot = ["matplotlib>=3.7"]
 visualization = ["matplotlib>=3.7", "plotly>=5", "imageio-ffmpeg>=0.4"]
+runops = ["runops>=2.8"]
 
 [project.scripts]
-pem3d = "pem3d.cli:main"
+grain = "grain_dem.cli:main"
+pem3d = "grain_dem.cli:main"
+
+[project.entry-points."runops.adapters"]
+grain = "grain_dem.runops_adapter:Adapter"
+pem3d = "grain_dem.runops_adapter:Adapter"
 
 [tool.setuptools.packages.find]
 where = ["python"]
+
+[tool.setuptools.package-data]
+grain_dem = ["templates/*.toml", "agent_context/skills/*/SKILL.md", "agent_context/references/*.md"]

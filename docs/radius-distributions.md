@@ -112,8 +112,8 @@ bounds_mode = "clip"
 
 ```bash
 mkdir -p work/radii
-cp examples/radius_distribution.toml work/radii/pem3d.toml
-fpm run --profile release -- work/radii/pem3d.toml
+cp examples/radius_distribution.toml work/radii/grain.toml
+fpm run --profile release -- work/radii/grain.toml
 ```
 
 `work/radii/particles.csv` の `r` 列が抽出した半径です。

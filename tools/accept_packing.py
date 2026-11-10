@@ -1,26 +1,29 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Check the stage 3/4 delivery against the physical and geometry criteria."""
 
 import argparse
 import csv
 import json
 from pathlib import Path
+
+from grain_dem.io import run_file
 import tomllib
 
 import numpy as np
 
-from pem3d.analysis import domain_from_config, overlap_metrics, statistics
-from pem3d.io import Packing, read_contacts, read_particles
+from grain_dem.analysis import domain_from_config, overlap_metrics, statistics
+from grain_dem.io import Packing, read_contacts, read_particles
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path, help="pem3d.toml, particles/contacts.csv, summary.json and beach.toml")
+    parser.add_argument("directory", type=Path, help="grain.toml, particles/contacts.csv, summary.json and beach.toml")
     parser.add_argument("--target-fraction", type=float, default=0.48)
     parser.add_argument("--fraction-tolerance", type=float, default=0.02)
     args = parser.parse_args()
     root = args.directory
-    config = tomllib.loads((root / "pem3d.toml").read_text())
+    config = tomllib.loads(run_file(root, "grain.toml").read_text())
     state = json.loads((root / "summary.json").read_text())
     beach = tomllib.loads((root / "beach.toml").read_text())
     receipt = json.loads((root / "beach.export.json").read_text())

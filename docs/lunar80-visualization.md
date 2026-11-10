@@ -49,7 +49,7 @@ MP4は1200×720、25 fps、15.4秒です。通常部分は物理時間の約80�
 
 ## 粒子・領域・接触の条件
 
-正本の [pem3d.toml](../validation/stage4/lunar80/pem3d.toml) をそのまま用いています。
+正本の [pem3d.toml（旧名の保存入力）](../validation/stage4/lunar80/pem3d.toml) をそのまま用いています。
 
 | 項目 | 設定 |
 |---|---|
@@ -131,7 +131,7 @@ BEACHの帯電計算、粒子間Coulomb力、外部電場、非球形、ねじ�
 .venv/bin/pip install -e '.[visualization]'
 .venv/bin/python tools/replay_for_visualization.py \
   validation/stage4/lunar80 work/lunar80-animation-run \
-  --executable .venv/bin/pem3d-sim --snapshot-interval 5000
+  --executable .venv/bin/grain-sim --snapshot-interval 5000
 .venv/bin/python tools/visualize_packing.py \
   work/lunar80-animation-run work/lunar80-visualization
 ```
@@ -140,7 +140,7 @@ BEACHの帯電計算、粒子間Coulomb力、外部電場、非球形、ねじ�
 `--skip-animation` はPNG/HTMLだけ、`--only-animation` はMP4/GIFだけを出力します。
 計算・描画はKUDPC System Bで実施しました。再実行のjobは `26705436`、
 `tssrun -p <queue> -t 0:20:00 --rsc p=1:t=2:c=2`。
-作業ディレクトリは `<work>/Github/PEM3D`、
+作業ディレクトリは `<work>/Github/GRAIN`、
 `OMP_NUM_THREADS=2`、`OPENBLAS_NUM_THREADS=1`、再実行部分は約452秒、終了コード0です。
 図のプレビューとPython 13テストはjob `26705713` で合格しました。
 球メッシュの閉曲面・向き、フレームの時刻順、粒子ID・半径の保持、初期・最終フレームを検証しています。
@@ -158,7 +158,7 @@ WebGL画面そのもののブラウザによる自動描画検査は行ってい
 ```bash
 module switch SysG/2022 SysB/2022
 tssrun -p <queue> -t 0:15:00 --rsc p=1:t=2:c=2 bash -lc '
-  cd <work>/Github/PEM3D &&
+  cd <work>/Github/GRAIN &&
   export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 &&
   .venv/bin/python tools/visualize_packing.py \
     work/lunar80-animation-run work/lunar80-visualization \

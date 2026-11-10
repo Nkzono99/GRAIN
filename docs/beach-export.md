@@ -1,7 +1,7 @@
 # BEACH への形状受け渡し
 
 ```bash
-pem3d export-beach particles.csv --config pem3d.toml --contacts contacts.csv \
+grain export-beach particles.csv --config grain.toml --contacts contacts.csv \
   --template examples/beach-regolith3-template.toml --output beach.toml
 beachx lint beach.toml --beach /path/to/beach
 ```
@@ -67,6 +67,6 @@ BEACH 自身の photoelectron ray tracing を置き換える値ではありま�
 以前の陽子 0.1 eV 条件とは異なります。batch 数等はテンプレートの値を引き継ぐため、
 この形状で本計算を投入する際の資源見積りは別に行います。
 
-V9 はこのテンプレートの 6 球の位置・半径を PEM3D CSV に書き、`--overlap keep` で
+V9 はこのテンプレートの 6 球の位置・半径を GRAIN CSV に書き、`--overlap keep` で
 再変換して全座標・半径の一致を検証します。
 80 球の実配置と preflight の記録は [validation-stage4.md](validation-stage4.md) に残します。

@@ -1,7 +1,7 @@
-! SPDX-License-Identifier: MIT
+! SPDX-License-Identifier: MPL-2.0
 program test_config
-  use pem3d_kinds, only: dp
-  use pem3d_config, only: config_t, parse_config, read_config
+  use grain_kinds, only: dp
+  use grain_config, only: config_t, parse_config, read_config
   use test_support, only: check, close_to
   implicit none
   type(config_t) :: config
@@ -124,6 +124,19 @@ program test_config
   call reject(dem//'[output]'//nl//'contacts_file = ""', 'contacts_file')
   call reject(dem//'[output]'//nl//'contacts_file = "particles.csv"', 'must differ')
   call reject(dem//'[adhesion]'//nl//'model = "jkr"', 'adhesion')
+
+  call parse_config(valid//'[vibration]'//nl//'amplitude=[0,0,0.0000035]'//nl// &
+    'frequency_hz=100'//nl//'cycles=30'//nl//'ramp_cycles=5',config,error)
+  call success()
+  call check(config%vibration%enabled,'vibration section enables preparation window')
+  call close_to(config%vibration%amplitude(3),3.5e-6_dp,1e-20_dp,'vibration amplitude in metres')
+  call reject(valid//'[vibration]'//nl//'amplitude=[0,0,0]'//nl//'frequency_hz=0','frequency_hz')
+  call reject(valid//'[vibration]'//nl//'amplitude=[0,0,nan]'//nl//'frequency_hz=100','finite')
+  call reject(valid//'[vibration]'//nl//'amplitude=[0,0,0]'//nl//'frequency_hz=100'//nl// &
+    'cycles=2'//nl//'ramp_cycles=2','twice')
+  call reject(valid//'[vibration]'//nl//'amplitude=[0,0,0]'//nl//'frequency_hz=1e6','20 integration')
+  call reject(valid//'[vibration]'//nl//'amplitude=[0,0,0]'//nl//'frequency_hz=100'//nl// &
+    'start_time=-1','start_time')
 
   call read_config('examples/free_fall.toml', config, error)
   call success()

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Repeat a saved packing with denser snapshots and verify the original result.
 
 Run on a compute node. Only output/checkpoint settings and the separate zero-step
@@ -11,11 +12,13 @@ from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
+
+from grain_dem.io import run_file
 import subprocess
 import time
 import tomllib
 
-from pem3d.export import dumps_toml
+from grain_dem.export import dumps_toml
 
 
 def sha256(path):
@@ -54,7 +57,7 @@ def main():
     if args.snapshot_interval < 1:
         parser.error("snapshot-interval must be positive")
     reference, output, executable = (p.resolve() for p in (args.reference, args.output, args.executable))
-    source = reference / "pem3d.toml"
+    source = run_file(reference, "grain.toml")
     config = tomllib.loads(source.read_text())
     if "deposition" not in config:
         parser.error("the reference must be a generated deposition case")
@@ -72,9 +75,9 @@ def main():
         "summary_file": "summary.json", "diagnostics_file": "diagnostics.csv",
         "snapshot_prefix": "snapshots/snapshot-", "snapshot_interval": args.snapshot_interval,
     }
-    (output / "pem3d.toml").write_text(dumps_toml(config))
+    (output / "grain.toml").write_text(dumps_toml(config))
     start = time.monotonic()
-    for name in ("initial", "pem3d"):
+    for name in ("initial", "grain"):
         with (output / f"{name}.log").open("w") as stream:
             subprocess.run([str(executable), str(output / f"{name}.toml")],
                            stdout=stream, stderr=subprocess.STDOUT, check=True)
@@ -83,7 +86,7 @@ def main():
     recorded_columns_equal = compare_particle_columns(reference / 'particles.csv', output / 'particles.csv')
     report = {
         "reference": str(reference), "reference_input_sha256": sha256(source),
-        "replay_input_sha256": sha256(output / "pem3d.toml"),
+        "replay_input_sha256": sha256(output / "grain.toml"),
         "executable": str(executable), "executable_sha256": sha256(executable),
         "snapshot_interval_steps": args.snapshot_interval,
         "snapshot_interval_s": args.snapshot_interval * config["run"]["dt"],

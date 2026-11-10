@@ -1,0 +1,64 @@
+{
+  "wall_seconds": [
+    523.29,
+    473.1,
+    495.24,
+    443.59,
+    520.34,
+    461.98
+  ],
+  "total_cpu_seconds": 2888.98,
+  "serial_wall_seconds": 2917.54,
+  "max_rss_kib": [
+    3912,
+    3832,
+    3896,
+    3900,
+    3888,
+    3740
+  ],
+  "checks": [
+    {
+      "case": "seed-42-control",
+      "max_center_change_since_last_snapshot_m": 1.393298171017699e-13,
+      "last_interval_s": 0.0007000000000000339,
+      "max_spin_rad_s": 18.059900391462588,
+      "data_bytes": 3124384
+    },
+    {
+      "case": "seed-42-shaken",
+      "max_center_change_since_last_snapshot_m": 3.439534205654347e-17,
+      "last_interval_s": 0.00030000000000002247,
+      "max_spin_rad_s": 5.031546506477825e-09,
+      "data_bytes": 3119119
+    },
+    {
+      "case": "seed-73-control",
+      "max_center_change_since_last_snapshot_m": 2.0985930171042123e-14,
+      "last_interval_s": 0.0007000000000000339,
+      "max_spin_rad_s": 29.345063930635042,
+      "data_bytes": 3124382
+    },
+    {
+      "case": "seed-73-shaken",
+      "max_center_change_since_last_snapshot_m": 4.595436382522742e-15,
+      "last_interval_s": 0.0010000000000000009,
+      "max_spin_rad_s": 7.214623454069851,
+      "data_bytes": 3141196
+    },
+    {
+      "case": "seed-109-control",
+      "max_center_change_since_last_snapshot_m": 2.351870601038891e-15,
+      "last_interval_s": 0.00020000000000003348,
+      "max_spin_rad_s": 17.04556211452488,
+      "data_bytes": 3122857
+    },
+    {
+      "case": "seed-109-shaken",
+      "max_center_change_since_last_snapshot_m": 3.6562561497742034e-14,
+      "last_interval_s": 9.999999999998899e-05,
+      "max_spin_rad_s": 4.579902142561047,
+      "data_bytes": 3123929
+    }
+  ]
+}

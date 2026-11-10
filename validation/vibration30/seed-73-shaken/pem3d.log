@@ -1,0 +1,3 @@
+Adhesion enabled after settling at step 4055000
+Completed 4090000 steps; time =  4.09000000E-001 s; status=geometry_converged
+Wrote 30 particles to <work>/Github/PEM3D/work/vibration30/paired-geometry/seed-73-shaken/particles.csv

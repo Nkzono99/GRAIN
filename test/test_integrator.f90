@@ -1,8 +1,8 @@
-! SPDX-License-Identifier: MIT
+! SPDX-License-Identifier: MPL-2.0
 program test_integrator
-  use pem3d_kinds, only: dp, pi
-  use pem3d_particles, only: particles_t, initialize_particles, append_particle
-  use pem3d_integrator, only: kick, drift
+  use grain_kinds, only: dp, pi
+  use grain_particles, only: particles_t, initialize_particles, append_particle
+  use grain_integrator, only: kick, drift
   use test_support, only: check, close_to
   implicit none
   type(particles_t) :: particles

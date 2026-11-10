@@ -1,9 +1,10 @@
 <!doctype html>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 <html lang="ja">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PEM3D | 沈降と静止配置</title>
+<title>GRAIN | 沈降と静止配置</title>
 <style>
 :root{color-scheme:light;font-family:system-ui,-apple-system,"Noto Sans",sans-serif;color:#183047;background:#f1f5f9}
 *{box-sizing:border-box}body{margin:0}main{max-width:1500px;margin:auto;padding:28px}
@@ -26,7 +27,7 @@ dl{font-size:13px;line-height:1.65;margin:8px 0}dt{color:#60778b}dd{margin:0 0 8
 </head>
 <body>
 <main>
-<header><div><h1 id="heading">PEM3D · 沈降と静止配置</h1><p>重力下での予備沈降から、付着後の緩和まで。</p></div><span class="badge">保存座標から描画</span></header>
+<header><div><h1 id="heading">GRAIN · 沈降と静止配置</h1><p>重力下での予備沈降から、付着後の緩和まで。</p></div><span class="badge">保存座標から描画</span></header>
 <div class="workspace">
 <section class="card" aria-label="3次元表示">
 <div id="scene"></div>
@@ -38,7 +39,7 @@ dl{font-size:13px;line-height:1.65;margin:8px 0}dt{color:#60778b}dd{margin:0 0 8
 </section>
 <aside class="card sidebar">
 <div><h2>表示中の状態</h2><div class="time" id="timestamp"></div><div class="phase" id="phase"></div></div>
-<div class="metric"><span>並進＋回転の運動エネルギー</span><strong id="energy"></strong></div>
+<div class="metric"><span id="energy-label">並進＋回転の運動エネルギー</span><strong id="energy"></strong></div>
 <div class="metric"><span>最大の力・トルク残差</span><strong id="residual"></strong></div>
 <div class="metric"><span>最大食い込み / 半径</span><strong id="overlap"></strong></div>
 <div class="metric"><span>静止後の内部充填率</span><strong id="fraction"></strong></div>
@@ -59,15 +60,20 @@ dl{font-size:13px;line-height:1.65;margin:8px 0}dt{color:#60778b}dd{margin:0 0 8
 "use strict";
 const data=JSON.parse(document.getElementById("trajectory").textContent);
 const config=data.config, rmin=Math.min(...data.radii), rmax=Math.max(...data.radii);
+if(config.deposition.kinetic_scope==="translation") document.getElementById("energy-label").textContent="並進の運動エネルギー（停止判定）";
 document.getElementById("orientation-note").textContent=data.orientations?
   "白い印は粒子に固定した +z、暗い印は +x です。保存した姿勢で球と一緒に回転します。":
   "このデータには姿勢が記録されていないため、自転は表示していません。";
-document.getElementById("heading").textContent=`PEM3D · ${data.ids.length}球の沈降と静止配置`;
+document.getElementById("heading").textContent=`GRAIN · ${data.ids.length}球の沈降と静止配置`;
 document.getElementById("particle-spec").textContent=`${data.ids.length}球、半径${rmin===rmax?rmin.toFixed(2):rmin.toFixed(2)+"–"+rmax.toFixed(2)} µm、密度${config.particles.density} kg/m³`;
 document.getElementById("domain-spec").textContent=`${data.lengths[0]} × ${data.lengths[1]} µm、x/y周期境界。z=${data.floor} µmに水平床、上端開放。重力${Math.abs(config.domain.gravity[2])} m/s²`;
 document.getElementById("contact-spec").textContent=`${config.contact.normal} + ${config.contact.tangential||"mindlin"}、摩擦係数${config.contact.friction}。E=${config.material.young_modulus/1e6} MPa、ν=${config.material.poisson_ratio}、反発係数入力${config.contact.restitution}。${config.rolling.model}、μr=${config.rolling.friction}、減衰比${config.rolling.damping_ratio}`;
 document.getElementById("adhesion-spec").textContent=`${config.adhesion.model}、引張力 ${(config.adhesion.pull_off_force*1e6).toFixed(3)} µN。${data.switch.toFixed(1)} msで有効化`;
 document.getElementById("run-spec").textContent=`Δt = ${(config.run.dt*1e6).toPrecision(3)} µs、seed = ${config.deposition.seed}`;
+if(config.vibration){
+  const v=config.vibration;
+  document.getElementById("run-spec").textContent+=`。振動 ${v.frequency_hz} Hz、振幅 [${v.amplitude.map(a=>(a*1e6).toFixed(2)).join(", ")}] µm。表示座標は床に相対的です。`;
+}
 const last=data.times.length-1, nv=data.unit.length;
 const indices=[[],[],[]], intensity=[], hover=[];
 const initialHeights=data.positions[0].map(p=>p[2]);
@@ -122,13 +128,19 @@ if(data.orientations){
 }
 const chart=document.getElementById("scene"), slider=document.getElementById("time");
 slider.max=String(last);slider.value=String(last);
-document.getElementById("last-time").textContent=`${data.times[last].toFixed(1)} ms · 静止配置`;
+document.getElementById("last-time").textContent=`${data.times[last].toFixed(1)} ms · 最終配置`;
 document.getElementById("fraction").textContent=data.statistics.bulk_solid_fraction.toFixed(4);
 let frame=last,desired=last,drawing=false,playing=false,playToken=0;
 function updateLabels(index){
   const t=data.times[index], v=data.values[index];slider.value=String(index);
   document.getElementById("timestamp").textContent=`${t.toFixed(1)} ms`;
-  document.getElementById("phase").textContent=index===last?"静止判定に合格":t<data.switch?"予備沈降 · 付着 OFF":"付着後の緩和 · 付着 ON";
+  let description=t<data.switch?"予備沈降 · 付着 OFF":"付着後の緩和 · 付着 ON";
+  if(config.vibration){
+    const v=config.vibration, start=1000*(v.start_time||0), end=start+1000*(v.cycles||10)/v.frequency_hz;
+    if(t>=start&&t<end) description=(v.amplitude.some(a=>a!==0)?"加振中":"同時間の無振動対照")+" · 付着 OFF";
+  }
+  if(index===last) description=({converged:"並進・回転の静止判定に合格",geometry_converged:"形状の静止判定に合格（自転は保存）"})[data.summary.status]||"計算上限に到達（未収束）";
+  document.getElementById("phase").textContent=description;
   document.getElementById("energy").textContent=v[0].toExponential(3)+" J";
   document.getElementById("residual").textContent=v[1].toExponential(3);
   document.getElementById("overlap").textContent=v[2].toExponential(3);
@@ -152,7 +164,7 @@ document.getElementById("first").onclick=()=>{pause();show(0);};
 document.getElementById("last").onclick=()=>{pause();show(last);};
 document.getElementById("adhesion").onclick=()=>{pause();let i=0;while(i<last&&data.times[i+1]<data.switch)i++;show(i);};
 document.getElementById("camera").onclick=()=>Plotly.relayout(chart,{"scene.camera":{eye,projection:{type:"orthographic"}}});
-document.getElementById("download").onclick=()=>Plotly.downloadImage(chart,{format:"png",width:1400,height:1000,filename:"PEM3D-lunar80"});
+document.getElementById("download").onclick=()=>Plotly.downloadImage(chart,{format:"png",width:1400,height:1000,filename:"GRAIN-lunar80"});
 Plotly.newPlot(chart,traces,layout,{responsive:true,displaylogo:false,scrollZoom:true}).then(()=>updateLabels(last));
 </script>
 </body>

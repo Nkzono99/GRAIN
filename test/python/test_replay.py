@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Cross-version replay verification must keep checking every original value."""
 import importlib.util
 from pathlib import Path

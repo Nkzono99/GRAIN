@@ -1,0 +1,70 @@
+# SI units. 30 equal spheres, approximately three layers, lunar gravity.
+# Run: grain grain.toml (or grain-sim grain.toml).
+# Zero amplitude is the matched control. For shaking set amplitude[2] to 3.5e-6.
+[run]
+dt = 1e-7
+steps = 7000000
+
+[domain]
+gravity = [0.0, 0.0, -1.62]
+lengths = [2.4e-4, 2.4e-4, 0.0]
+periodic_axes = ["x", "y"]
+floor_offset = 0.0
+
+[particles]
+count = 30
+radius = 3.5e-5
+density = 3000.0
+distribution = "fixed"
+
+[material]
+young_modulus = 1e8
+poisson_ratio = 0.25
+
+[contact]
+normal = "hertz"
+restitution = 0.5
+friction = 0.5
+
+[rolling]
+model = "epsd"
+friction = 0.2
+damping_ratio = 0.3
+
+[adhesion]
+model = "constant"
+pull_off_force = 1.7e-7
+
+[deposition]
+mode = "settle_then_adhere"
+seed = 42
+height = 1e-4
+# Geometry convergence permits residual spin. Angular velocities and poses remain saved.
+kinetic_scope = "translation"
+pre_adhesion_kinetic_tolerance = 1e-17
+pre_adhesion_force_tolerance = 0.5
+kinetic_tolerance = 1e-20
+force_tolerance = 1e-3
+overlap_tolerance = 1e-3
+check_interval = 1000
+quiet_checks = 20
+
+[vibration]
+amplitude = [0.0, 0.0, 0.0]
+frequency_hz = 150.0
+start_time = 0.3
+cycles = 15
+ramp_cycles = 3
+
+[output]
+particles_file = "particles.csv"
+contacts_file = "contacts.csv"
+summary_file = "summary.json"
+diagnostics_file = "diagnostics.csv"
+snapshot_prefix = "snapshot-"
+snapshot_interval = 10000
+
+[checkpoint]
+file = "checkpoint.bin"
+interval = 100000
+# To resume, set restart = "previous-checkpoint.bin" and increase run.steps.

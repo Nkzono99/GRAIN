@@ -1,0 +1,4 @@
+include fpm.toml
+recursive-include src *.f90
+recursive-include app *.f90
+recursive-include examples *.toml

@@ -1,0 +1,12 @@
+[  0%]             test_vibration.f90
+[ 50%]             test_vibration.f90  done.
+[ 50%]                 test_vibration
+[100%]                 test_vibration  done.
+[100%] Project compiled successfully.
+PASS: smooth box motion, inertial-force sign and free/contact second-order integration
+[  0%]             test_vibration.f90
+[ 50%]             test_vibration.f90  done.
+[ 50%]                 test_vibration
+[100%]                 test_vibration  done.
+[100%] Project compiled successfully.
+PASS: smooth box motion, inertial-force sign and free/contact second-order integration

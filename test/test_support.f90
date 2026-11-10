@@ -1,8 +1,8 @@
-! SPDX-License-Identifier: MIT
+! SPDX-License-Identifier: MPL-2.0
 module test_support
   use, intrinsic :: iso_fortran_env, only: error_unit
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
-  use pem3d_kinds, only: dp
+  use grain_kinds, only: dp
   implicit none
   private
   public :: check, close_to, no_error

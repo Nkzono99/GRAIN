@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Scientific geometry/time checks; rendering dependencies are not needed here."""
 
 import csv
@@ -11,7 +12,7 @@ import unittest
 
 import numpy as np
 
-from pem3d.export import dumps_toml
+from grain_dem.export import dumps_toml
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("visualize_packing", ROOT / "tools/visualize_packing.py")
@@ -40,9 +41,9 @@ class Visualization(unittest.TestCase):
         config = {"run": {"dt": 0.1, "steps": 10},
                   "domain": {"lengths": [10., 10., 0.], "periodic_axes": ["x", "y"], "floor_offset": 0.},
                   "deposition": {"mode": "settle_then_adhere"}}
-        (directory / "pem3d.toml").write_text(dumps_toml(config))
+        (directory / "grain.toml").write_text(dumps_toml(config))
         (directory / "summary.json").write_text(json.dumps({"steps": 10, "time_s": 1., "status": "converged"}))
-        (directory / "pem3d.log").write_text("Adhesion enabled after settling at step 5\n")
+        (directory / "grain.log").write_text("Adhesion enabled after settling at step 5\n")
         (directory / "contacts.csv").write_text("i,j,sx,sy,sz,nx,ny,nz,overlap,fn,ftx,fty,ftz\n")
         (directory / "diagnostics.csv").write_text(
             "step,time_s,n,kinetic_energy_j,max_overlap_ratio,force_ratio,adhesion_active\n"
@@ -84,6 +85,26 @@ class Visualization(unittest.TestCase):
         self.snapshot(directory, 5, [2., 4., 7.], radii=(1., .9, 1.))
         with self.assertRaisesRegex(ValueError, "IDs and radii"):
             viewer.read_trajectory(directory)
+
+    def test_vibration_and_geometry_stop_labels_preserve_spin_distinction(self):
+        trajectory = viewer.read_trajectory(self.setup_trajectory())
+        trajectory.config["vibration"] = {"start_time": .2, "frequency_hz": 10., "cycles": 2,
+                                            "amplitude": [0., 0., 1e-6]}
+        self.assertIn("Vibration", viewer.phase(trajectory, .3))
+        trajectory.config["vibration"]["amplitude"] = [0., 0., 0.]
+        self.assertIn("Waiting control", viewer.phase(trajectory, .3))
+        trajectory.summary["status"] = "geometry_converged"
+        self.assertIn("spin retained", viewer.phase(trajectory, 1.))
+        trajectory.config["deposition"]["kinetic_scope"] = "translation"
+        diagnostic = trajectory.diagnostics
+        augmented = np.empty(len(diagnostic), dtype=diagnostic.dtype.descr+[("translational_kinetic_energy_j", "f8")])
+        for name in diagnostic.dtype.names:
+            augmented[name] = diagnostic[name]
+        augmented["translational_kinetic_energy_j"] = 1e-25
+        trajectory.diagnostics = augmented
+        self.assertEqual(viewer.diagnostic_at(trajectory, .5)[0], 1e-25)
+        trajectory.summary["status"] = "max_steps"
+        self.assertEqual(viewer.phase(trajectory, 1.), "Step limit")
 
     def test_snapshot_after_final_time_is_rejected(self):
         directory = self.setup_trajectory()

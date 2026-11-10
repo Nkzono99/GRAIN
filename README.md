@@ -1,4 +1,6 @@
-# PEM3D
+# GRAIN
+
+**Granular Regolith Assembly and Interaction Numerics**（旧称PEM3D）。
 
 球形粒子を 3 次元 DEM で堆積させ、BEACH の帯電計算へ不規則配置を渡すための
 シミュレーターです。開発範囲と物理モデルは [PLAN.md](PLAN.md) にまとめています。
@@ -16,6 +18,9 @@ Python 層で高さ別の充填率・配位数と 3D 図を作り、BEACH の球
 
 ## ビルドと実行
 
+コマンドは `grain`、Fortran実行ファイルは `grain-sim`、Python配布名は `grain-dem`、
+import名は `grain_dem` です。旧名・保存データとの互換性は [改名と移行](docs/rename-grain.md) を参照してください。
+
 Fortran コンパイラ（gfortran）、[fpm](https://fpm.fortran-lang.org/)、Git が必要です。
 初回ビルドでは toml-f v0.5.1 を取得します。以下はローカル計算機または計算ノード上で実行します。
 
@@ -24,7 +29,9 @@ fpm build --profile release
 fpm run --profile release -- examples/free_fall.toml
 ```
 
-Fortran 単体は `pem3d-sim CONFIG.toml` です。例では 2 粒子を月面重力下で 0.01 s 積分し、
+通常の実行形式は **`grain CONFIG.toml`**、Fortran単体なら **`grain-sim CONFIG.toml`** です。
+物理条件・振動・停止条件・再開・出力はすべてTOMLで設定します。
+例では 2 粒子を月面重力下で 0.01 s 積分し、
 `examples/particles.csv` に書き出します。初期高さ 0.5 mm、初速度 0 の粒子は、
 最終高さ 0.419 mm、鉛直速度 −0.0162 m/s になります。
 
@@ -54,18 +61,20 @@ python3 -m venv .venv
 .venv/bin/pip install -e '.[plot]'
 fpm install --profile release --prefix .venv
 mkdir -p work/lunar80
-cp examples/lunar80.toml work/lunar80/pem3d.toml
-.venv/bin/pem3d run work/lunar80/pem3d.toml --executable .venv/bin/pem3d-sim
-.venv/bin/pem3d analyse work/lunar80/particles.csv \
-  --config work/lunar80/pem3d.toml --contacts work/lunar80/contacts.csv \
+cp examples/lunar80.toml work/lunar80/grain.toml
+.venv/bin/grain work/lunar80/grain.toml
+.venv/bin/grain analyse work/lunar80/particles.csv \
+  --config work/lunar80/grain.toml --contacts work/lunar80/contacts.csv \
   --output work/lunar80/analysis --plot
-.venv/bin/pem3d export-beach work/lunar80/particles.csv \
-  --config work/lunar80/pem3d.toml --contacts work/lunar80/contacts.csv \
+.venv/bin/grain export-beach work/lunar80/particles.csv \
+  --config work/lunar80/grain.toml --contacts work/lunar80/contacts.csv \
   --template examples/beach-regolith3-template.toml --output work/lunar80/beach.toml
 ```
 
 `summary.json` の `status="converged"` は、全粒子の投入後、運動エネルギー・残留力・
 最大食い込みの条件を指定回数連続で満たしたことを表します。`max_steps` は未収束です。
+真球の形状の静止を目的に `deposition.kinetic_scope="translation"` を指定した場合は、
+回転を保存したまま並進エネルギーを判定し、`status="geometry_converged"` と区別して出力します。
 同梱の堆積例は、予備沈降後に付着を有効化し、最終静止を厳しい閾値で別に判定します。
 テンプレートなしの `export-beach` は形状断片を出力します。テンプレートを指定すると
 プラズマ条件を引き継いだ完全な case を出力します。実行前に `beachx lint beach.toml` を通します。
@@ -77,8 +86,21 @@ cp examples/lunar80.toml work/lunar80/pem3d.toml
 既定の `truncate` は範囲内の条件付き分布を使います。実測ヒストグラムの指定と
 TOML の例は [半径分布の設定](docs/radius-distributions.md) を参照してください。
 
+箱・床の滑らかな正弦振動と、同じ時間だけ待つ無振動対照も設定できます。
+振動終了後に再沈降・付着・最終静止へ進む手順は [振動の設定](docs/vibration.md) を参照してください。
+固定半径30球・3 seedの無振動／振動比較と、1コアあたり約7～9分の実測は
+[30球の比較結果](validation/vibration30/README.md) にまとめています。
+
 採用した80球を3D図・MP4/GIF・回転や時刻選択ができるHTMLで表示する手順と、
 実際の計算条件は [80球の可視化](docs/lunar80-visualization.md) にまとめています。
+
+## runopsでの運用
+
+Python packageにrunops adapterとケース設計・出力解析skillを同梱しています。
+30球の入力雛形は `.venv/bin/grain init work/packing30/grain.toml` で作れます。
+runopsからも同じ雛形を使い、seedや振動条件を変えた入力をrunごとに保存します。
+進捗、静止／未収束の判定、checkpointコピーによる再開に対応します。
+インストール、Fortran build、1ケース1コアの設定は [runops利用ガイド](docs/runops.md) を参照してください。
 
 ## テスト
 
@@ -108,12 +130,14 @@ KUDPC ではログインノードでテストを実行せず、利用可能な�
 ## 構成と出典
 
 - `src/`: 入力、粒子状態、セル法、接触履歴・力、境界、積分器、CSV 出力。
-- `app/pem3d.f90`: 実行ファイルの入口。
-- `python/pem3d/`: 読み込み、充填統計、描画、BEACH 変換。
+- `app/grain.f90`: 実行ファイルの入口。
+- `python/grain_dem/`: 読み込み、充填統計、描画、BEACH 変換。
 - `test/`, `tools/check_cli.py`: Fortran、CLI、Python の検証。
 - `examples/`: 自由落下、衝突、堆積、半径分布、BEACH テンプレート。
 
-MIT ライセンスです。接触則の移植元は高橋さんの
+GRAIN独自コードは **MPL-2.0** です。本文は [LICENSE](LICENSE) を参照してください。
+接触力の移植ファイル `src/grain_contact_force.f90` はMITを維持しています。移植元は高橋さんの
 `Takahashi 2D DEM/src/dem_valid.f90` で、
-元の著作権表示を [LICENSE](LICENSE) と移植したモジュールに保持しています。
+元のMIT本文と著作権表示を [LICENSES/MIT-Takahashi.txt](LICENSES/MIT-Takahashi.txt) と
+移植したモジュールに保持しています。配布メタデータは `MPL-2.0 AND MIT` です。
 移植と依存ライブラリの扱いは [NOTICE](NOTICE) を参照してください。

@@ -1,11 +1,11 @@
-! SPDX-License-Identifier: MIT
+! SPDX-License-Identifier: MPL-2.0
 program test_oblique_maw
-  use pem3d_kinds, only: dp,pi
-  use pem3d_particles, only: particles_t,initialize_particles
-  use pem3d_domain, only: domain_t
-  use pem3d_contacts, only: contacts_t
-  use pem3d_contact_force, only: contact_model_t,update_forces
-  use pem3d_integrator, only: step_dem
+  use grain_kinds, only: dp,pi
+  use grain_particles, only: particles_t,initialize_particles
+  use grain_domain, only: domain_t
+  use grain_contacts, only: contacts_t
+  use grain_contact_force, only: contact_model_t,update_forces
+  use grain_integrator, only: step_dem
   use test_support, only: check,close_to,no_error
   implicit none
   ! Maw, Barber & Fawcett (1976), Fig. 2, homogeneous sphere nu=0.3.

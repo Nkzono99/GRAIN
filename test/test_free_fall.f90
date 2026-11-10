@@ -1,8 +1,8 @@
-! SPDX-License-Identifier: MIT
+! SPDX-License-Identifier: MPL-2.0
 program test_free_fall
-  use pem3d_kinds, only: dp
-  use pem3d_particles, only: particles_t, initialize_particles
-  use pem3d_integrator, only: step_gravity
+  use grain_kinds, only: dp
+  use grain_particles, only: particles_t, initialize_particles
+  use grain_integrator, only: step_gravity
   use test_support, only: close_to
   implicit none
   type(particles_t) :: particles

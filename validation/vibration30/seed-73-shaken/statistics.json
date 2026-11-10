@@ -1,0 +1,15 @@
+{
+  "particles": 30,
+  "bed_height_m": 0.00020039407527147027,
+  "solid_fraction": 0.4667739775856938,
+  "max_overlap_ratio": 0.0002230038646002274,
+  "nonoverlap_radius_scale": 0.9998193244499097,
+  "bulk_bounds_m": [
+    7e-05,
+    0.00013039407527147028
+  ],
+  "bulk_solid_fraction": 0.6085846787197068,
+  "mean_coordination": 2.933333333333333,
+  "bulk_coordination": 3.8333333333333335,
+  "rattlers_below_four_contacts": 20
+}

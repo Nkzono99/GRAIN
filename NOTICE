@@ -1,12 +1,18 @@
-PEM3D is developed under the MIT license; see LICENSE.
+GRAIN's original source code is licensed under the Mozilla Public License,
+version 2.0 (MPL-2.0); see LICENSE. Source files identify their license with
+SPDX headers. The exception is src/grain_contact_force.f90, which retains
+the MIT license and upstream copyright notices; see LICENSES/MIT-Takahashi.txt.
+The distribution therefore contains MPL-2.0 and MIT code. Earlier revisions
+distributed under MIT remain available under that license.
 
 The DEM port is based on src/dem_valid.f90 in
 Shota Takahashi's 2D DEM code
 (MIT, Copyright (c) 2026 Shota Takahashi).
-Its upstream copyright notice is retained in LICENSE. Stage 0 implements
+Its upstream copyright notice and complete permission text are retained in
+LICENSES/MIT-Takahashi.txt. Stage 0 implements
 new infrastructure and a free-fall integrator. Stage 1 adapts the normal
 linearization, restitution damping and Coulomb limiting from actf_sub into
-src/pem3d_contact_force.f90, with the upstream notice in that file.
+src/grain_contact_force.f90, with the upstream notice in that file.
 Upstream revision: edbcad278d2593354ed45b390ce7808231b01697.
 The 3D history, nonlinear Hertz contact, periodic cells and common-contact
 torques are new implementations. Differences are recorded in docs/numerics.md.

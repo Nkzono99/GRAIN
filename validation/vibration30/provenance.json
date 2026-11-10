@@ -1,0 +1,18 @@
+{
+  "raw_runs": "<work>/Github/PEM3D/work/vibration30/paired-geometry",
+  "execution": {
+    "executable": "<work>/Github/PEM3D/work/vibration30/build-geometry/bin/pem3d-sim",
+    "sha256": "41672bc476de50334c5d75d26bd919570b5688071fdde7730369db826a327025",
+    "git_head": "3b1b6ae3bbf7c27b70a529097904368e21be2ec0",
+    "slurm_job_id": "26708714",
+    "workers": 6,
+    "host": "xb0022",
+    "started_unix": 1794279367.8783166
+  },
+  "surface_grid": [
+    128,
+    128
+  ],
+  "pairing": "byte-identical snapshot at t=0.3 s",
+  "all_converged": true
+}

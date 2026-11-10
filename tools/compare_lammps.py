@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """V7: independent, bounded cohesionless deposition comparison.
 
-Run on a compute node with PEM3D and the optional LAMMPS Python package.
-No LAMMPS code is incorporated into PEM3D. The two seeds are independent
+Run on a compute node with GRAIN and the optional LAMMPS Python package.
+No LAMMPS code is incorporated into GRAIN. The two seeds are independent
 repeats, not fits to the reference packing. Acceptance limits are declared
 before running: |delta phi_bulk| <= 0.05 and |delta Z_bulk| <= 1.0.
 """
@@ -12,14 +13,16 @@ from concurrent.futures import ThreadPoolExecutor
 import csv
 import json
 from pathlib import Path
+
+from grain_dem.io import run_file
 import subprocess
 import tomllib
 
 import numpy as np
 
-from pem3d.analysis import domain_from_config, pair_geometry, statistics
-from pem3d.export import dumps_toml
-from pem3d.io import Packing, read_particles, read_contacts
+from grain_dem.analysis import domain_from_config, pair_geometry, statistics
+from grain_dem.export import dumps_toml
+from grain_dem.io import Packing, read_particles, read_contacts
 
 
 def prepare(root, exe, seed, steps, dt):
@@ -39,7 +42,7 @@ def prepare(root, exe, seed, steps, dt):
         "output": {"particles_file": "particles.csv", "contacts_file": "contacts.csv",
                    "summary_file": "summary.json", "diagnostics_file": "diagnostics.csv"},
     }
-    (directory / "pem3d.toml").write_text(dumps_toml(config))
+    (directory / "grain.toml").write_text(dumps_toml(config))
     config["run"]["steps"] = 0
     config["output"] = {"particles_file": "initial.csv"}
     initial = directory / "initial.toml"
@@ -50,14 +53,14 @@ def prepare(root, exe, seed, steps, dt):
 
 
 def run_pem(directory, exe):
-    with (directory / "pem3d.log").open("w") as log:
-        subprocess.run([exe, str(directory / "pem3d.toml")], stdout=log, stderr=subprocess.STDOUT, check=True)
+    with (directory / "grain.log").open("w") as log:
+        subprocess.run([exe, str(directory / "grain.toml")], stdout=log, stderr=subprocess.STDOUT, check=True)
 
 
 def run_lammps(directory):
     from lammps import lammps
 
-    config = tomllib.loads((directory / "pem3d.toml").read_text())
+    config = tomllib.loads(run_file(directory, "grain.toml").read_text())
     initial = read_particles(directory / "initial.csv")
     dt, steps = config["run"]["dt"], config["run"]["steps"]
     # Exact coefficient conversion, not a fit to trajectories or packing.
@@ -97,7 +100,7 @@ def run_lammps(directory):
 
 
 def compare(directory):
-    config = tomllib.loads((directory / "pem3d.toml").read_text())
+    config = tomllib.loads(run_file(directory, "grain.toml").read_text())
     lengths, periodic, floor = domain_from_config(config)
     pem = read_particles(directory / "particles.csv")
     pem_stats, _ = statistics(pem, lengths, periodic, floor, read_contacts(directory / "contacts.csv"))
@@ -126,7 +129,7 @@ def compare(directory):
         writer.writerows(data[:, :11])
     delta_phi = abs(pem_stats["bulk_solid_fraction"]-lmp_stats["bulk_solid_fraction"])
     delta_z = abs(pem_stats["bulk_coordination"]-lmp_stats["bulk_coordination"])
-    result = {"pem3d": pem_stats, "lammps": lmp_stats, "delta_bulk_fraction": delta_phi,
+    result = {"grain": pem_stats, "lammps": lmp_stats, "delta_bulk_fraction": delta_phi,
               "delta_bulk_coordination": delta_z, "limits": {"fraction": 0.05, "coordination": 1.0},
               "passed": delta_phi <= 0.05 and delta_z <= 1.0}
     (directory / "comparison.json").write_text(json.dumps(result, indent=2)+"\n")
