@@ -1,0 +1,83 @@
+\chapter{転がり抵抗}
+\label{ch:rolling}
+
+\section{転がり抵抗の役割}
+真球どうしの点接触は、転がりに対してモーメントを返さない。
+実際の粒子は角張っており、接点が面や複数の点になるので、転がりにも抵抗する。
+球形粒子の DEM では、接点に転がり抵抗のモーメントを加えてこの効果を代表させる\citep{Ai2011}。
+摩擦だけの球の充填は充填率 0.55 を下回りにくく、月面表層の約 0.48 のような疎な構造を支えるには、
+付着に加えて転がり抵抗が必要になる。
+
+静止した配置を作る計算では、転がり抵抗のモデルが静止時に釣合いのモーメントを保てることが重要である。
+相対的な転がりの向きだけで決まる一定トルク型は、静止の近くで向きが反転するたびにモーメントが跳び、
+粒子が振動を続ける\citep{Ai2011}。GRAIN は、弾塑性ばねとダッシュポットによるモデルを標準にする。
+
+\section{弾塑性ばね型}
+接点は、転がりの弾性モーメント $\vect M_e$（接平面内のベクトル）を履歴として持つ。
+二つの粒子の相対角速度から法線成分を除いた
+\begin{equation}
+ \vect\omega_r=(\vect\omega_i-\vect\omega_j)-\left[(\vect\omega_i-\vect\omega_j)\cdot\vect n\right]\vect n
+ \label{eq:rolling_velocity}
+\end{equation}
+を相対的な転がりの角速度とする。転がりの剛性は
+\begin{equation}
+ k_r=2.25\,k_n'\,\mu_r^2{\Rs}^2
+ \label{eq:kr}
+\end{equation}
+とする。$\mu_r$ は転がり摩擦係数である。$k_n'$ は法線の弾性力の微分剛性で、Hertz 則では
+$k_n'=\dd F_e/\dd\delta=2\Es a$、線形則では式\eqref{eq:linear}の $k_n$ を使う。
+Ai らの定式化は 2 次元で書かれており\citep{Ai2011}、係数 2.25 は、このモデルを 3 次元で使うときの値として
+LIGGGHTS の文書が Ai らに基づいて示すものである\citep{LIGGGHTSepsd}。
+Ai らの法線ばねは線形であり、Hertz 則のときにどの剛性を使うかは一意に決まらない。
+GRAIN は微分剛性を使うが、LIGGGHTS は割線剛性 $\frac43\Es a$ を使う\citep{LIGGGHTSepsd}。
+同じ $\mu_r$ でも、GRAIN の $k_r$ は LIGGGHTS の 1.5 倍、粘性係数（式\eqref{eq:rolling_damping}）は $\sqrt{1.5}$ 倍になる。
+上限のモーメント（式\eqref{eq:rolling_limit}）は剛性によらない。剛性の違いは、上限に達するまでの相対的な回転角と、転がりの振動の時間尺度を変える。
+
+弾性モーメントは、中間時刻の転がりの角速度で進める。
+\begin{equation}
+ \vect M_e\leftarrow\mathcal R\vect M_e-k_r\,\vect\omega_r^{\mathrm{mid}}\,\Delta t
+ \label{eq:rolling_update}
+\end{equation}
+$\mathcal R$ は第\ref{sec:transport}節の輸送であり、法線の回転と共通のスピンに追従させる。
+モーメントの上限は
+\begin{equation}
+ M_{\max}=\mu_rL\Rs
+ \label{eq:rolling_limit}
+\end{equation}
+で、$L$ は式\eqref{eq:load}の荷重である。転がり抵抗のモーメントは
+\begin{equation}
+ \vect M_r=
+ \begin{cases}
+  \vect M_e-C_r\vect\omega_r & (\lVert\vect M_e\rVert<M_{\max}),\\[0.3em]
+  M_{\max}\,\dfrac{\vect M_e}{\lVert\vect M_e\rVert} & (\text{それ以外})
+ \end{cases}
+ \label{eq:rolling_moment}
+\end{equation}
+とする。上限に達した step では、$\vect M_e$ も上限の大きさに戻す。
+粘性の項は弾性の範囲だけで働き、上限に達して転がっている間は切る。
+粘性係数は、減衰比 $\eta_r$ から
+\begin{equation}
+ C_r=2\eta_r\sqrt{I_{\mathrm{eff}}k_r},\qquad
+ \frac1{I_{\mathrm{eff}}}=\frac1{I_i+m_il_i^2}+\frac1{I_j+m_jl_j^2}
+ \label{eq:rolling_damping}
+\end{equation}
+と決める。$I_{\mathrm{eff}}$ は、共通接点のまわりの慣性モーメントの調和合成であり、床との接点では粒子の側だけを使う。
+
+粒子 $i$ は $+\vect M_r$、粒子 $j$ は $-\vect M_r$ を受ける（式\eqref{eq:pair_torque}）。
+図\ref{fig:rolling}に、弾性モーメントと相対的な転がりの角度の関係を示す。
+$\vect M_e$ は粒子が静止しても保たれる。
+傾いた面の上の粒子は、上限の内側の $\vect M_e$ が重力のモーメントと釣り合ったところで止まる。
+\input{figures/rolling}
+
+\section{一定トルク型}
+比較のために、一定の大きさのモーメントを転がりと逆向きに加えるモデルも選べる。
+\begin{equation}
+ \vect M_r=-\mu_rL\Rs\,\frac{\vect\omega_r}{\lVert\vect\omega_r\rVert}
+\end{equation}
+相対的な転がりがないときは $\vect M_r=\vect 0$ とする。
+このモデルは履歴を持たず、静止した粒子に釣合いのモーメントを与えられない。
+
+\section{ねじりと拘束されない回転}
+法線のまわりの相対的な回転（ねじり）には抵抗を与えない。
+接点が一つしかない粒子や、複数の接点の法線がほぼ平行な粒子では、法線のまわりのスピンが減衰せずに残る。
+このスピンは配置を変えないが、回転の運動エネルギーとして残るので、静止の判定（第\ref{ch:deposition}章）に影響する。

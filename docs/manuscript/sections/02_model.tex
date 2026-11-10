@@ -1,0 +1,150 @@
+\chapter{粒子モデルと運動方程式}
+\label{ch:model}
+
+\section{状態量}
+$N$ 個の粒子を、均質な中実の真球として扱う。粒子 $i$ は、半径 $R_i$、中心の位置 $\vect x_i$、速度 $\vect v_i$、
+角速度 $\vect\omega_i$、姿勢 $q_i$ を持つ。密度 $\rho$ は全粒子に共通で、質量と慣性モーメントは
+\begin{equation}
+ m_i=\frac{4\pi}{3}\rho R_i^3,\qquad I_i=\frac25 m_iR_i^2
+ \label{eq:mass}
+\end{equation}
+である。量は全て SI 単位の倍精度実数で保持する。
+
+角速度は空間に固定した座標系で表す。姿勢 $q_i$ は、粒子に固定した座標系から空間座標系への回転を表す単位クォータニオンである。
+均質な球では、姿勢が変わっても外形、慣性、接触力は変わらない。
+姿勢は粒子の回転の記録と可視化のために積分し、力とトルクの計算には使わない。
+
+接触の判定には、中心と半径で表す解析的な球面を使う。表面を三角形に分割した mesh は、接触の判定に使わない。
+
+\section{運動方程式}
+粒子 $i$ の並進と回転は
+\begin{align}
+ \frac{\dd\vect x_i}{\dd t}&=\vect v_i,&
+ m_i\frac{\dd\vect v_i}{\dd t}&=m_i\vect g+\sum_{c\in C_i}\vect F_{ic},
+ \label{eq:translation}\\
+ \frac{\dd q_i}{\dd t}&=\frac12\,(0,\vect\omega_i)\otimes q_i,&
+ I_i\frac{\dd\vect\omega_i}{\dd t}&=\sum_{c\in C_i}\vect T_{ic}
+ \label{eq:rotation}
+\end{align}
+に従う。$\vect g$ は重力加速度、$C_i$ は粒子 $i$ が持つ接点（他の粒子との接点と床との接点）の集合、
+$\vect F_{ic}$ と $\vect T_{ic}$ は接点 $c$ が粒子 $i$ に及ぼす力と、粒子の中心まわりのトルクである。
+$\otimes$ はクォータニオンの積、$(0,\vect\omega)$ はスカラー部が零のクォータニオンを表す。
+球の慣性テンソルは等方的なので、回転の式に慣性テンソルと角速度の外積の項は現れない。
+
+力は接点で働くものと重力だけである。離れた粒子の間に働く静電力や van der Waals 力は含めない。
+箱と床を振動させる場合の慣性力は、第\ref{ch:integration}章で $\vect g$ の置き換えとして扱う。
+
+\section{計算領域}
+図\ref{fig:domain}に計算領域を示す。水平の 2 軸 $x$、$y$ に長さ $L_x$、$L_y$ の周期境界を置き、
+下側を床、上側を開放とする。周期境界は、横に無限に広がる粒子層の一部を取り出したことに対応する。
+周期軸の長さは最大半径の 4 倍より大きくとる。この条件のもとで、粒子対が接触し得る周期像は一つに定まる。
+
+床は静止した無限平面で、単位法線 $\vect n_w$ と位置 $b$ によって、粒子が存在できる側を
+$\vect n_w\cdot\vect x\ge b$ と定める。床の法線は周期軸に垂直にとる。
+床は粒子と別の弾性定数を持てる。床と粒子の接触にも、粒子間と同じ接触則を使う。
+\input{figures/domain}
+
+\section{接触の幾何}
+\label{sec:geometry}
+粒子 $i$ と $j$ の接触は、中心間の距離から判定する。周期軸では、$j$ の位置に箱の長さの整数倍を加えた周期像のうち、
+$i$ に最も近いものを相手にする。その像の位置を $\vect x_j'$ として、
+\begin{equation}
+ d=\lVert\vect x_i-\vect x_j'\rVert,\qquad
+ \vect n=\frac{\vect x_i-\vect x_j'}{d},\qquad
+ \delta=R_i+R_j-d
+ \label{eq:overlap}
+\end{equation}
+を定める。$\vect n$ は $j$ から $i$ に向かう単位法線、$\delta$ は食い込みである。
+$\delta>0$ のとき二つの球面は幾何学的に重なっている。
+有効半径と有効質量は
+\begin{equation}
+ \Rs=\frac{R_iR_j}{R_i+R_j},\qquad \ms=\frac{m_im_j}{m_i+m_j}
+ \label{eq:effective_radius}
+\end{equation}
+である。
+
+力とトルクは、中心を結ぶ線分上の一つの共通接点で評価する。各中心から共通接点までの距離（腕）を
+\begin{equation}
+ l_i=d\,\frac{R_i}{R_i+R_j},\qquad l_j=d-l_i
+ \label{eq:arms}
+\end{equation}
+とする。腕の和は中心間距離 $d$ に等しい。食い込みがあるとき、腕は半径より少し短い。
+
+床との接触では、中心から床までの距離 $h_i=\vect n_w\cdot\vect x_i-b$ を使って
+\begin{equation}
+ \delta=R_i-h_i,\qquad \vect n=\vect n_w,\qquad l_i=h_i,\qquad \Rs=R_i,\qquad \ms=m_i
+\end{equation}
+とする。床は動かないので、以下の式で $\vect v_j=\vect\omega_j=\vect 0$ と置けば床の場合になる。
+
+共通接点での相対速度の法線成分と接線成分は
+\begin{align}
+ v_n&=(\vect v_i-\vect v_j)\cdot\vect n,\label{eq:vn}\\
+ \vect v_t&=\vect v_i-\vect v_j-v_n\vect n-(l_i\vect\omega_i+l_j\vect\omega_j)\times\vect n
+ \label{eq:vt}
+\end{align}
+である。$v_n<0$ は接近、$v_n>0$ は離反を表す。
+接線成分は、二つの粒子の表面が共通接点で互いにずれる速度であり、並進と回転の両方の寄与を含む。
+図\ref{fig:contact_geometry}に、これらの量の関係を示す。
+\input{figures/contact_geometry}
+
+\section{接点の力とトルク}
+接点は、法線力 $F_n$（斥力を正）、接線力 $\vect F_t$（接平面内のベクトル）、
+転がり抵抗のモーメント $\vect M_r$ を持つ。粒子 $i$ と $j$ が受ける力とトルクは
+\begin{align}
+ \vect F_i&=F_n\vect n+\vect F_t,&\vect F_j&=-\vect F_i,\label{eq:pair_force}\\
+ \vect T_i&=-l_i\,\vect n\times\vect F_t+\vect M_r,&
+ \vect T_j&=-l_j\,\vect n\times\vect F_t-\vect M_r
+ \label{eq:pair_torque}
+\end{align}
+である。力は作用・反作用を満たす。
+トルクは同じ共通接点で評価するので、式\eqref{eq:arms}の腕の和が $d$ に等しいことから、
+接点の力が二つの粒子に与える角運動量の和は零になる。
+各粒子の腕を半径で置き換えると、食い込みの分だけ腕の和が $d$ からずれ、内部の力が正味の角運動量を生む。
+
+$F_n$、$\vect F_t$、$\vect M_r$ を与える接触則は、表\ref{tab:models}の選択肢から組み合わせる。
+接線力と転がり抵抗は、前の時刻からの履歴に依存する。
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\textwidth}{p{24mm}p{44mm}Y}
+\toprule
+成分 & 選択肢 & 概要 \\
+\midrule
+法線の弾性力 & Hertz 則 & $F_e\propto\delta^{3/2}$。第\ref{ch:normal}章 \\
+ & 線形則 & Hertz 則の剛性を参照食い込みで固定する \\
+法線の粘性 & 反発係数から決める & Hertz 則と線形則でそれぞれの式を使う \\
+付着 & なし／一定の引き剥がし力／JKR & 接触中の引張力。JKR は接触の履歴を持つ \\
+接線力 & 単一ばね & 力の履歴を保つばねと Coulomb の上限。第\ref{ch:tangential}章 \\
+ & 弾性床 & 接触域内のせん断変位の分布を保持し、部分滑りを解像する \\
+転がり抵抗 & なし／弾塑性ばね／一定トルク & 第\ref{ch:rolling}章。弾塑性ばね型は静止時にモーメントを保つ \\
+\bottomrule
+\end{tabularx}
+\caption{接触則の選択肢。堆積の計算では、Hertz 則、単一ばね、弾塑性ばね型の転がり抵抗、一定の引き剥がし力を標準の組合せにする。}
+\label{tab:models}
+\end{table}
+
+\section{計算の流れ}
+図\ref{fig:flow}に、粒子層を生成する計算の流れを示す。
+初期配置を作り、接点を探して最初の力を求めたあと、時間積分を繰り返す。
+一定の step ごとに静止の指標を評価し、条件を満たせば付着の有効化または計算の終了へ進む。
+最後に、粒子の状態、接点の一覧、接触の履歴を出力する。
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=5mm,
+ box/.style={draw,rounded corners,align=flush center,text width=95mm,
+   minimum height=8mm,fill=blue!4,font=\small},
+ arr/.style={-{Latex[length=2mm]},thick}]
+ \node[box] (init) {初期配置を作る（指定した配置、または乱数による生成）};
+ \node[box,below=of init] (first) {接点を探索し、最初の力とトルクを求める};
+ \node[box,below=of first] (rain) {雨降りの場合は、投入時刻に達した粒子を加える};
+ \node[box,below=of rain] (step) {1 step の時間積分（図\ref{fig:step}）};
+ \node[box,below=of step] (check) {一定の step ごとに静止の指標を評価する};
+ \node[box,below=of check] (gate) {条件を連続して満たしたら、付着の有効化か終了へ進む};
+ \node[box,below=of gate] (out) {粒子の状態、接点の一覧、接触の履歴を出力する};
+ \foreach \a/\b in {init/first,first/rain,rain/step,step/check,check/gate,gate/out}{\draw[arr] (\a)--(\b);}
+ \draw[arr] (gate.east) -- ++(9mm,0) |- (rain.east);
+ \node[font=\small,anchor=west] at ($(step.east)+(10mm,0)$) {繰り返す};
+\end{tikzpicture}
+\caption[粒子層を生成する計算の流れ]{粒子層を生成する計算の流れ。静止の指標と判定の条件は第\ref{ch:deposition}章に示す。
+step 数の上限に達して終了した計算は、静止した配置として扱わない。}
+\label{fig:flow}
+\end{figure}

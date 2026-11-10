@@ -1,0 +1,48 @@
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[pem diagram]
+  \node[pem heading] at (1.6,3.55) {(a) 粒子どうしの接触};
+  % particle j at origin (radius 1.6), particle i along 20 degrees (radius 1.5), d = 2.9
+  \coordinate (j) at (0,0);
+  \coordinate (i) at (20:2.9);
+  \coordinate (p) at (20:1.497);
+  \draw[pem grain] (j) circle (1.6);
+  \draw[pem grain,fill opacity=0.75] (i) circle (1.5);
+  \draw[line width=0.5pt] (j)--(i);
+  \node[pem dot,label=below left:{$\vect x_j'$}] at (j) {};
+  \node[pem dot,label=above right:{$\vect x_i$}] at (i) {};
+  \node[pem dot,fill=PemRed] at (p) {};
+  % arms
+  \node[fill=PemGrain,inner sep=1pt] at ($(20:0.75)+(110:0.22)$) {$l_j$};
+  \node[fill=PemGrain,inner sep=1pt] at ($(20:2.2)+(110:0.22)$) {$l_i$};
+  % normal and tangential force on i at the common point
+  \draw[pem arrow,PemBlue] (p)--($(p)+(20:1.05)$);
+  \node[PemBlue,anchor=north] at ($(p)+(20:0.95)+(0,-0.08)$) {$F_n\vect n$};
+  \draw[pem arrow,PemOrange] (p)--($(p)+(110:1.15)$);
+  \node[PemOrange,anchor=south] at ($(p)+(110:1.2)$) {$\vect F_t$};
+  % rotation arcs
+  \draw[pem arrow,PemTeal] ($(j)+(200:1.0)$) arc (200:285:1.0);
+  \node[PemTeal] at ($(j)+(243:1.25)$) {$\vect\omega_j$};
+  \draw[pem arrow,PemTeal] ($(i)+(-40:0.95)$) arc (-40:45:0.95);
+  \node[PemTeal] at ($(i)+(2:1.22)$) {$\vect\omega_i$};
+  \node[pem note] at (1.6,-2.15) {$\delta=R_i+R_j-d$，$\;l_i+l_j=d$};
+
+  \node[pem heading] at (9.3,3.55) {(b) 床との接触};
+  \fill[black!12] (7.0,-1.9) rectangle (11.6,-1.5);
+  \draw (7.0,-1.5)--(11.6,-1.5);
+  \coordinate (c) at (9.3,-0.2);
+  \draw[pem grain] (c) circle (1.4);
+  \node[pem dot,label=above:{$\vect x_i$}] at (c) {};
+  \draw[line width=0.5pt] (c)--(9.3,-1.5);
+  \node[pem dot,fill=PemRed] at (9.3,-1.5) {};
+  \node[fill=PemGrain,inner sep=1pt] at (9.55,-0.85) {$h_i$};
+  \draw[pem arrow,PemBlue] (10.9,-1.5)--(10.9,-0.6);
+  \node[PemBlue,anchor=west] at (10.95,-1.0) {$\vect n_w$};
+  \node[pem note] at (9.3,-2.3) {$\delta=R_i-h_i$，$\;l_i=h_i$};
+\end{tikzpicture}
+\caption[接触の幾何と共通接点]{接触の幾何。赤い点が共通接点であり、力とトルクをこの点で評価する。
+食い込み $\delta$ は見やすいように誇張してある。
+(a) 法線 $\vect n$ は $j$ の周期像から $i$ に向かい、$F_n\vect n$ と $\vect F_t$ は粒子 $i$ が受ける力である。
+(b) 床では、中心から床までの距離 $h_i$ が腕になる。}
+\label{fig:contact_geometry}
+\end{figure}

@@ -1,0 +1,150 @@
+\chapter{法線接触と付着}
+\label{ch:normal}
+
+\section{材料の有効定数}
+粒子は Young 率 $E$ と Poisson 比 $\nu$ の等方弾性体とする。接触する二つの物体 $i$、$j$ から、
+有効 Young 率 $\Es$ と有効せん断弾性率 $\Gs$ を
+\begin{equation}
+ \frac1{\Es}=\frac{1-\nu_i^2}{E_i}+\frac{1-\nu_j^2}{E_j},\qquad
+ \frac1{\Gs}=\frac{2-\nu_i}{G_i}+\frac{2-\nu_j}{G_j},\qquad
+ G_i=\frac{E_i}{2(1+\nu_i)}
+ \label{eq:effective_moduli}
+\end{equation}
+で定める\citep{Johnson1985}。粒子は全て同じ材料であり、床には別の定数を与えられる。
+
+静止した粒子層の配置を作る計算では、Young 率を実際の鉱物の値（数十 GPa）より小さくとる。
+時間刻みが接触の固有時間で決まるためである（第\ref{sec:dt}節）。
+このとき、静止時の食い込みが半径に比べて十分に小さいことを確認する。
+
+\section{Hertz 則}
+弾性球の接触では、接触域は半径
+\begin{equation}
+ a=\sqrt{\Rs\delta}
+ \label{eq:contact_radius}
+\end{equation}
+の円になり、弾性力は
+\begin{equation}
+ F_e=\frac43\Es\sqrt{\Rs}\,\delta^{3/2}=\frac{4\Es a^3}{3\Rs}
+ \label{eq:hertz}
+\end{equation}
+である\citep{Hertz1882,Johnson1985}。割線剛性を $k_n=F_e/\delta=\frac43\Es a$ と書く。
+
+\section{線形則}
+線形則は、Hertz 則の割線剛性を参照食い込み $\delta_{\mathrm{ref}}$ での値に固定する。
+\begin{equation}
+ k_n=\frac43\Es\sqrt{\Rs\delta_{\mathrm{ref}}},\qquad F_e=k_n\delta
+ \label{eq:linear}
+\end{equation}
+$\delta_{\mathrm{ref}}$ は平均半径に一定の比（標準は 0.05）を掛けた長さである。
+線形則は、減衰振動や衝突の解析解と直接比べられる。
+接線剛性（第\ref{ch:tangential}章）には、線形則でも実際の食い込みから求めた接触半径を使う。
+
+\section{粘性減衰}
+法線力は、弾性力に相対速度に比例する粘性力を加えた
+\begin{equation}
+ F_n=\max\left(0,\;F_e-c_nv_n\right)
+ \label{eq:normal}
+\end{equation}
+である。付着がないとき、合力が引張になる区間では力を零にする。
+
+粘性係数 $c_n$ は、入力した反発係数 $e$ から決める。
+線形則では、減衰振動の半周期で速度比が $e$ になる減衰比
+\begin{equation}
+ \beta=\frac{-\ln e}{\sqrt{\pi^2+\ln^2e}},\qquad c_n=2\beta\sqrt{\ms k_n}
+ \label{eq:linear_damping}
+\end{equation}
+を使う。Hertz 則では、粘性係数を割線剛性とともに変える Tsuji らの形\citep{Tsuji1992}を使う。
+\begin{equation}
+ c_n=\alpha(e)\sqrt{\ms k_n},\qquad k_n=\frac43\Es a
+ \label{eq:tsuji}
+\end{equation}
+この形では、反発係数が衝突速度によらない。$\alpha(e)$ には、$e$ の 6 次多項式による近似
+\begin{equation}
+ \alpha(e)=\sqrt2\left(1.2728-4.2783e+11.087e^2-22.348e^3+27.467e^4-18.022e^5+4.8218e^6\right)
+ \label{eq:alpha}
+\end{equation}
+を使う。括弧の中の多項式は、Tsuji らの $\alpha$ と $e$ の関係を Marshall が数値的に近似したものである\citep{Marshall2009}。
+この多項式は、式\eqref{eq:effective_radius}の有効質量で運動を解く場合に必要な $\alpha$ より、どの $e$ でも $\sqrt2$ だけ小さい。
+LAMMPS\citep{Thompson2022} の開発者はこの差を、$\alpha$ を粒子の質量で定義するか有効質量で定義するかの規約の違いと判断し、
+2026 年に $\sqrt2$ を掛ける修正を加えた\citep{LAMMPS2026tsuji}。
+修正の前の LAMMPS では、入力 $e=0.9$ に対して実際の反発係数が 0.928 になる。
+GRAIN の式\eqref{eq:alpha}は、この換算を含めた形である（第\ref{ch:validation}章の検証で、入力 0.9 に対し 0.902）。
+$e=1$ では近似式によらず $c_n=0$ とする。
+Tsuji らの形は付着のない Hertz 接触に対して導かれたものであり、JKR と組み合わせる使い方（第\ref{sec:jkr}節）は GRAIN の拡張である。
+
+式\eqref{eq:normal}で引張を切ると、粘性力が弾性力を上回る離反の終わりで接触が早く切れる。
+このため実際に得られる反発係数は入力の $e$ より少し大きい。線形則では、力が零になる位相から
+\begin{equation}
+ e_{\mathrm{actual}}=\exp\left[-\frac{\beta\,(\pi-2\arcsin\beta)}{\sqrt{1-\beta^2}}\right]
+ \label{eq:actual_restitution}
+\end{equation}
+と求まる。入力 $e=0.8$ に対して $e_{\mathrm{actual}}\simeq0.808$ である。
+
+\section{一定の引き剥がし力}
+月面の粒子のように、表面の粗さで決まる微小な接点で付着する場合、引き剥がしに必要な力は接点の凹凸の曲率で決まり、
+粒径にはほとんど依存しないと考えられている\citep{Nagaashi2021}。
+この場合に対応して、接触している間だけ一定の引力 $F_c$ を加えるモデルを用意する。
+\begin{equation}
+ F_n=\max\left(-F_c,\;F_e-F_c-c_nv_n\right)\qquad(\delta>0)
+ \label{eq:constant_adhesion}
+\end{equation}
+$F_c$ は力として直接与え、粒径や表面エネルギーから推定しない。
+接触域の外側の引力を一定の力で表す点で DMT 理論\citep{DMT1975}と同じ形であるが、
+離れた表面の間の引力は持たない。$\delta\le0$ になると力は零になる。
+準静的に引き離すとき、接触が切れる直前の引張力は $F_c$ に一致する。
+
+\section{JKR 理論}
+\label{sec:jkr}
+清浄で滑らかな表面の付着には、JKR 理論\citep{JKR1971}を使える。
+単位面積あたりの分離仕事を $W$ とする。同じ材料の表面エネルギーが $\gamma$ のとき $W=2\gamma$ である。
+接触半径 $a$ を媒介変数として、食い込みと力は
+\begin{align}
+ \delta&=\frac{a^2}{\Rs}-\sqrt{\frac{2\pi Wa}{\Es}},\label{eq:jkr_delta}\\
+ F_{\mathrm{JKR}}&=\frac{4\Es a^3}{3\Rs}-\sqrt{8\pi W\Es a^3}\label{eq:jkr_force}
+\end{align}
+で与えられる。引張力の最大値は
+\begin{equation}
+ F_c=\frac32\pi W\Rs
+ \label{eq:jkr_pulloff}
+\end{equation}
+であり、弾性率によらない。
+
+各 step では、幾何学的な食い込み $\delta$ から式\eqref{eq:jkr_delta}を $a$ について解く。
+$x=\sqrt a$ と置くと 4 次方程式 $x^4/\Rs-\sqrt{2\pi W/\Es}\,x-\delta=0$ になり、
+安定な枝に対応する大きいほうの根を二分法で求める。
+安定な枝は $\dd\delta/\dd a=0$ の点で終わり、そこでの食い込みは負の値
+\begin{equation}
+ \delta_{\min}=-\frac{3}{\Rs}\left[\frac{\Rs}{4}\sqrt{\frac{2\pi W}{\Es}}\right]^{4/3}
+ \label{eq:jkr_snap}
+\end{equation}
+である。法線力は
+\begin{equation}
+ F_n=F_{\mathrm{JKR}}(a)-c_nv_n
+\end{equation}
+とし、粘性係数には同じ $a$ に対する式\eqref{eq:tsuji}を使う。JKR 理論は Hertz 則とだけ組み合わせる。
+
+JKR の接触は履歴を持つ。新しく近づいた粒子対は、球面が幾何学的に触れる（$\delta>0$）まで力を受けない。
+触れた瞬間に接触半径が有限の値へ跳び、力は引張 $-\frac89F_c$ になる。
+一度接触した対は、$\delta$ が負になっても $\delta_{\min}$ まで首状の接触を保ち、引張力を持ち続ける。
+$\delta<\delta_{\min}$ で接触が切れ、履歴を消す。
+変位を与えて引き離すときに接触が切れる点（式\eqref{eq:jkr_snap}）と、
+荷重を与えて引き離すときの最大引張力（式\eqref{eq:jkr_pulloff}）は、枝の上の異なる点である。
+図\ref{fig:normal_laws}に、三つの法線則の弾性力を比べる。
+\input{figures/normal_laws}
+
+\section{摩擦と転がり抵抗に使う荷重}
+接線力と転がり抵抗の上限は、接点を押し付けている荷重 $L$ に比例させる。
+付着がないときは $L=F_n$ である。付着があるときは、引張の合力をそのまま使うと、
+引張で釣り合っている接点が摩擦の支えを失う。そこで
+\begin{equation}
+ L=\max\left(0,\;F_{\mathrm{net}}+2F_c\right)
+ \label{eq:load}
+\end{equation}
+を使う。$F_{\mathrm{net}}$ は粘性を除いた法線力であり、一定の引き剥がし力では $F_e-F_c$、JKR では $F_{\mathrm{JKR}}$ である。
+この規約は LAMMPS\citep{Thompson2022} の付着接触モデルと同じであり、LAMMPS の文書は Marshall\citep{Marshall2009} の式 (43) を根拠に挙げている。
+$L$ は、準静的に引き離される直前（$F_{\mathrm{net}}=-F_c$）でも $F_c$ だけ残る。
+
+\section{付着モデルの範囲}
+どちらの付着モデルも弾性の範囲にある。塑性変形、接点の粗さの変化、
+付着と塑性を組み合わせた衝突の散逸\citep{ThorntonNing1998}は扱わない。
+粘性を加えた瞬間の合力は、準静的な引き剥がし力と一致するとは限らない。

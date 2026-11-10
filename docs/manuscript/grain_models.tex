@@ -1,0 +1,137 @@
+% Build from this directory: make
+% Engine: XeLaTeX. Bibliography: BibTeX + plainnat.
+\documentclass[11pt,a4paper,oneside,openany]{book}
+\usepackage{fontspec}
+\usepackage{xeCJK}
+\setmainfont{texgyretermes-regular.otf}[
+  BoldFont=texgyretermes-bold.otf,ItalicFont=texgyretermes-italic.otf,
+  BoldItalicFont=texgyretermes-bolditalic.otf]
+\setsansfont{texgyreheros-regular.otf}[
+  BoldFont=texgyreheros-bold.otf,ItalicFont=texgyreheros-italic.otf,
+  BoldItalicFont=texgyreheros-bolditalic.otf]
+\setmonofont{texgyrecursor-regular.otf}[Scale=0.88,
+  BoldFont=texgyrecursor-bold.otf,ItalicFont=texgyrecursor-italic.otf,
+  BoldItalicFont=texgyrecursor-bolditalic.otf]
+\setCJKmainfont{Noto Serif CJK JP}
+\setCJKsansfont{Noto Sans CJK JP}
+\setCJKmonofont{Noto Sans Mono CJK JP}
+\usepackage[margin=25mm,headheight=15pt]{geometry}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{booktabs,longtable,array,tabularx}
+\usepackage{graphicx,xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\input{figures/styles}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{titlesec}
+\usepackage[unicode,colorlinks=true,linkcolor=blue!45!black,
+  citecolor=green!35!black,urlcolor=blue!45!black]{hyperref}
+\hypersetup{pdftitle={GRAIN の物理モデルと数値アルゴリズム},
+  pdfsubject={個別要素法、球形粒子、Hertz 接触、摩擦、転がり抵抗、付着、堆積、月面レゴリス}}
+\titleformat{\chapter}[display]{\sffamily\bfseries\huge}
+  {第\thechapter 章}{12pt}{\Huge}
+\titleformat{\section}{\sffamily\bfseries\Large}{\thesection}{0.8em}{}
+\titleformat{\subsection}{\sffamily\bfseries\large}{\thesubsection}{0.8em}{}
+\renewcommand{\contentsname}{目次}
+\renewcommand{\listfigurename}{図目次}
+\renewcommand{\listtablename}{表目次}
+\renewcommand{\figurename}{図}
+\renewcommand{\tablename}{表}
+\renewcommand{\bibname}{参考文献}
+\setcounter{tocdepth}{1}
+\setcounter{secnumdepth}{2}
+\setlength{\parindent}{1em}
+\setlength{\parskip}{0.25em}
+\setlength{\emergencystretch}{2em}
+\renewcommand{\arraystretch}{1.2}
+\newcommand{\vect}[1]{\bm{#1}}
+\newcommand{\dd}{\mathop{}\!\mathrm{d}}
+\newcommand{\Es}{E^{*}}
+\newcommand{\Gs}{G^{*}}
+\newcommand{\Rs}{R^{*}}
+\newcommand{\ms}{m^{*}}
+\newcommand{\half}{{n+1/2}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\title{GRAIN の物理モデルと数値アルゴリズム\\[0.6em]
+  \Large 球形粒子の個別要素法による堆積配置の生成}
+\author{技術原稿（著者・所属は確定時に記入）}
+\date{2026 年 11 月 10 日}
+
+\begin{document}
+\pagestyle{plain}
+\frontmatter
+\maketitle
+\chapter*{本書の位置づけ}
+\addcontentsline{toc}{chapter}{本書の位置づけ}
+本書は GRAIN が採用するモデルとアルゴリズムを、研究背景、運動方程式、接触則、
+離散化、計算手順、適用限界の順にまとめた技術原稿である。
+想定読者は、粒子層の配置を GRAIN で作り、その配置を表面帯電の計算や論文で使う研究者である。
+入力形式や操作手順は扱わず、力学と数値計算の一般的な知識を前提に、
+粒子の配置がどの接触則と手順を経て決まるかを記述する。
+
+本書は新たな研究成果を報告する論文ではない。第\ref{ch:validation}章の数値は、
+コードの検証として記録した試験計算の結果であり、月面の粒子層を代表する統計ではない。
+文献は理論の由来と比較対象を示すものであり、GRAIN 全体を先行論文と同一のモデルと認定するものではない。
+
+\chapter*{概要}
+\addcontentsline{toc}{chapter}{概要}
+GRAIN は、球形粒子の並進と回転を 3 次元の個別要素法で追跡し、重力のもとで不規則に堆積した粒子層の
+中心、半径、接点の一覧を作る。粒子は解析的な真球であり、接触は中心間距離と半径から判定する。
+法線力は非線形 Hertz 則または参照食い込みで線形化した則と、反発係数から決める粘性で与える。
+接線力は、接触域の変化に合わせて力の履歴を保つ単一ばねに Coulomb の上限を付けて与え、
+部分滑りが重要な衝突には、接触域内のせん断変位を一次元の弾性床で保持するモデルを選べる。
+転がり抵抗は静止時に釣合いモーメントを保つ弾塑性ばね型、付着は一定の引き剥がし力または JKR 理論で与える。
+接線ばねと転がりばねは、粒子対と周期像を識別するキーで前の時刻から引き継ぎ、法線の回転に合わせて接平面内で輸送する。
+時間積分は、履歴を中間時刻の速度で一度だけ進め、粘性を予測した終端速度で評価する速度 Verlet 型の予測子・修正子である。
+粒子層は、雨降り、一括沈降、付着なしの沈降後に付着を有効化する手順のいずれかで作り、
+運動エネルギー、残留力・残留トルク、最大食い込みが閾値を連続して下回ったときに静止とみなす。
+得られた配置は、半径の一律な縮小で重なりを除き、表面帯電の境界要素計算（BEACH）の入力形状に変換する。
+一方、非球形粒子、塑性変形、ねじり抵抗、接触する前の粒子の間に働く遠距離の引力、静電力との連成は解かない。
+本書は、接触則の選択肢、履歴の扱い、誤差の所在を明確にし、配置を研究に使うときに必要な確認を整理する。
+
+\noindent\textbf{キーワード：}個別要素法、Hertz 接触、Coulomb 摩擦、転がり抵抗、付着、JKR、月面レゴリス、充填構造
+
+\section*{Abstract}
+GRAIN tracks the translation and rotation of spherical particles with a three-dimensional discrete element
+method and produces the centres, radii, and contact list of an irregular packing deposited under gravity.
+Particles are analytic spheres; contacts are detected from centre distances and radii.
+The normal force follows either the nonlinear Hertz law or a law linearized at a reference overlap,
+with viscous damping set by the coefficient of restitution.
+The tangential force uses a single force-history spring with a Coulomb limit;
+for impacts in which partial slip matters, a one-dimensional elastic foundation that stores the shear
+displacement inside the contact area can be selected.
+Rolling resistance is an elastic--plastic spring--dashpot model that retains a balancing moment at rest,
+and adhesion is given by a constant pull-off force or by JKR theory.
+Tangential and rolling springs are carried between steps by a key that identifies the particle pair and
+its periodic image, and are transported in the tangent plane as the contact normal rotates.
+Time integration is a velocity-Verlet predictor--corrector that advances the histories once with midpoint
+velocities and evaluates damping with predicted end-of-step velocities.
+Packings are prepared by raining, by settling a dilute lattice, or by settling without adhesion and then
+switching adhesion on; a packing is accepted as static when the kinetic energy, residual forces and
+torques, and maximum overlap stay below thresholds for consecutive checks.
+The result is converted into input geometry for the boundary-element surface-charging code BEACH after a
+uniform radius reduction removes overlaps.
+Non-spherical particles, plastic deformation, twisting resistance, attraction between separated particles,
+and coupling with electrostatic forces are not solved.
+This technical manuscript documents the available contact laws, the treatment of contact histories,
+and the checks needed before a packing is used in research. It reports no new scientific results.
+
+\tableofcontents
+\listoffigures
+\mainmatter
+\input{sections/01_background}
+\input{sections/02_model}
+\input{sections/03_normal}
+\input{sections/04_tangential}
+\input{sections/05_rolling}
+\input{sections/06_contacts}
+\input{sections/07_integration}
+\input{sections/08_deposition}
+\input{sections/09_export}
+\input{sections/10_validation}
+\input{sections/11_research}
+\backmatter
+\bibliographystyle{plainnat}
+\bibliography{references}
+\end{document}

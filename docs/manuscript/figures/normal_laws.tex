@@ -1,0 +1,36 @@
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[pem diagram,x=2.6cm,y=1.15cm]
+  % axes: horizontal = delta / delta_0, vertical = F / (pi W R*)
+  \draw[pem axis] (-1.25,0)--(2.35,0) node[anchor=west] {$\bar\delta$};
+  \draw[pem axis] (0,-1.95)--(0,3.5) node[anchor=south] {$\bar F$};
+  \foreach \x in {-1,1,2}{\draw (\x,0.06)--(\x,-0.06) node[anchor=north,font=\footnotesize] {$\x$};}
+  \foreach \y in {-1,1,2,3}{\draw (0.03,\y)--(-0.03,\y) node[anchor=east,font=\footnotesize] {$\y$};}
+  % pull-off level
+  \draw[dotted] (-1.2,-1.5)--(2.25,-1.5);
+  \node[anchor=west,font=\footnotesize] at (2.25,-1.5) {$-F_c$};
+  % Hertz
+  \draw[PemInk,dashed,line width=0.9pt] plot[domain=0:2.1,samples=60,variable=\t] ({\t},{\t*sqrt(\t)});
+  \node[PemInk,anchor=west] at (2.12,3.05) {Hertz};
+  % constant pull-off: Hertz shifted by -F_c while in geometric contact
+  \draw[PemTeal,line width=0.9pt] plot[domain=0:2.1,samples=60,variable=\t] ({\t},{\t*sqrt(\t)-1.5});
+  \draw[PemTeal,line width=0.9pt] (0,-1.5)--(0,0);
+  \node[PemTeal,anchor=west] at (2.12,1.55) {一定の引き剥がし力};
+  % JKR stable branch, parametrized by the contact radius
+  \draw[PemOrange,line width=1.1pt] plot[domain=0.5504:2.115,samples=90,variable=\t]
+    ({\t*\t-sqrt(8*\t/3)},{\t^3-sqrt(6*\t^3)});
+  \node[PemOrange,anchor=west] at (2.12,2.0) {JKR};
+  % markers on the JKR branch
+  \node[pem dot,fill=PemOrange] at (-0.9086,-0.8333) {};
+  \node[anchor=east,font=\footnotesize] at (-0.96,-0.8333) {接触が切れる（$\bar\delta_{\min}$）};
+  \node[pem dot,fill=PemOrange] at (0,-1.3333) {};
+  \draw[line width=0.4pt] (0.02,-1.36)--(0.42,-1.78);
+  \node[anchor=west,font=\footnotesize] at (0.42,-1.8) {接触の生成（$-\frac89F_c$）};
+  \node[pem dot,fill=PemOrange] at (-0.4367,-1.5) {};
+\end{tikzpicture}
+\caption[法線の弾性力の比較]{法線の弾性力と食い込みの関係（解析式の図示）。
+横軸は $\bar\delta=\delta\,[16{\Es}^2/(9\pi^2W^2\Rs)]^{1/3}$、縦軸は $\bar F=F/(\pi W\Rs)$ である。
+JKR の枝は式\eqref{eq:jkr_delta}、\eqref{eq:jkr_force}の安定な枝で、$\bar F=-1.5$ が最大の引張力 $-F_c$ に当たる。
+一定の引き剥がし力の曲線は、JKR と同じ $F_c$ を与えた場合である。粘性力は含まない。}
+\label{fig:normal_laws}
+\end{figure}

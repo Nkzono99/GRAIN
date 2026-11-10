@@ -1,0 +1,151 @@
+\chapter{接線接触と摩擦}
+\label{ch:tangential}
+
+\section{接線力のモデルの考え方}
+接触している二つの弾性球を接線方向にずらすと、接触域の中央は固着したまま、外周から滑りが広がる。
+接線力は、法線荷重と接線変位がたどった経路に依存する\citep{MindlinDeresiewicz1953}。
+GRAIN は、この履歴を二つの水準で近似する。
+一つは、接触域全体を一本のばねで代表させる単一ばねモデルで、堆積の計算の標準にする。
+もう一つは、接触域内のせん断変位の分布を一次元の弾性床で保持するモデルで、
+固着と部分滑りの移り変わりが結果を左右する衝突に使う。
+どちらも、接線ばねの弾性変位を接点ごとに保持し、step ごとに更新する。
+
+\section{単一ばねの力履歴モデル}
+滑りのない Hertz 接触の接線剛性は
+\begin{equation}
+ k_t=8\Gs a
+ \label{eq:kt}
+\end{equation}
+である\citep{Mindlin1949,Johnson1985}。接点は弾性変位 $\vect\xi$（接平面内のベクトル）を持ち、
+接線の弾性力を $-k_t\vect\xi$ とする。
+
+接触半径 $a$ は法線荷重とともに変わるので、$k_t$ も step ごとに変わる。
+$\vect\xi$ を保ったまま $k_t$ だけを増やすと、接線方向に何も動かしていないのに接線力が増える。
+新しく接触した面は過去のせん断応力を持たないので、これは物理的でない。
+そこで、前の step の剛性を $k_t^{\mathrm{old}}$ として、次の順で更新する。
+\begin{align}
+ \vect\xi&\leftarrow\vect\xi\,\frac{k_t^{\mathrm{old}}}{k_t}
+   \qquad(k_t>k_t^{\mathrm{old}}\ \text{のとき}),\label{eq:rescale}\\
+ \vect\xi&\leftarrow\vect\xi+\frac{k_t+k_t^{\mathrm{old}}}{2k_t}\,\vect v_t^{\mathrm{mid}}\,\Delta t
+ \label{eq:xi_update}
+\end{align}
+載荷（$k_t$ の増加）では、式\eqref{eq:rescale}によって弾性力 $k_t\vect\xi$ が保たれる。
+除荷（$k_t$ の減少）では $\vect\xi$ を保ち、弾性力は接触半径の比で減る。
+式\eqref{eq:xi_update}は、新しい接線変位による力の増分を、新旧の剛性の平均で評価することに当たる。
+$\vect v_t^{\mathrm{mid}}$ は step の中間時刻の接線速度であり、第\ref{ch:integration}章で定める。
+接点ができた最初の step では $k_t^{\mathrm{old}}=0$ とし、係数を 1 にする。
+この力履歴の考え方は、LAMMPS\citep{Thompson2022} の同種の接線モデルと共通である。
+
+接線力の試行値は、弾性力に粘性力を加えた
+\begin{equation}
+ \vect F_t^{\mathrm{trial}}=-k_t\vect\xi-c_t\vect v_t,\qquad c_t=r_tc_n
+ \label{eq:ft_trial}
+\end{equation}
+である。$r_t$ は接線と法線の粘性係数の比で、標準は 1 である。
+
+\section{Coulomb の上限}
+摩擦係数を $\mu$ として、接線力の大きさを $\mu L$ に制限する。$L$ は式\eqref{eq:load}の荷重である。
+\begin{equation}
+ \vect F_t=
+ \begin{cases}
+  \vect F_t^{\mathrm{trial}} & (\lVert\vect F_t^{\mathrm{trial}}\rVert\le\mu L),\\[0.3em]
+  \mu L\,\dfrac{\vect F_t^{\mathrm{trial}}}{\lVert\vect F_t^{\mathrm{trial}}\rVert} & (\text{それ以外})
+ \end{cases}
+ \label{eq:coulomb}
+\end{equation}
+上限に達した step では接点が滑ったとみなし、制限後の力と整合するように弾性変位を
+\begin{equation}
+ \vect\xi\leftarrow-\frac{\vect F_t+c_t\vect v_t}{k_t}
+ \label{eq:return_map}
+\end{equation}
+へ戻す。この戻しによって、ばねは滑りの間に上限を超えて伸び続けることがなく、
+運動の向きが変わるとすぐに弾性的に応答する。
+$\mu L=0$ になった接点（摩擦のない計算、または荷重を失った接点）では、$\vect\xi$ と $\vect F_t$ を零にする。
+
+粘性を持つ衝突では、ばねとダッシュポットの過渡的な応答が入る。
+このため、全滑りの解析解（接線力積が法線力積の $\mu$ 倍）と厳密には同じ条件にならない。
+
+\section{法線の回転に伴う履歴の輸送}
+\label{sec:transport}
+接点の法線 $\vect n$ は、粒子が互いのまわりを転がると向きを変える。
+$\vect\xi$ は接平面内のベクトルなので、法線が変わったら新しい接平面へ移す必要がある\citep{Luding2008}。
+前の step の法線を $\vect n^{\mathrm{old}}$、新しい法線を $\vect n$ とし、
+$\vect k=\vect n^{\mathrm{old}}\times\vect n$、$c=\vect n^{\mathrm{old}}\cdot\vect n$ と置く。
+$\vect n^{\mathrm{old}}$ を $\vect n$ に重ねる最小の回転を
+\begin{equation}
+ \mathcal R\vect\xi=\vect\xi+\vect k\times\vect\xi+\frac{\vect k\times(\vect k\times\vect\xi)}{1+c}
+ \label{eq:transport}
+\end{equation}
+で作用させ、丸め誤差で残る法線成分を取り除く。
+この回転はばねの長さを保つ。単に新しい接平面へ射影する方法は、法線が大きく回るとばねを縮める。
+図\ref{fig:tangential}(a) にこの輸送を示す。
+
+二つの粒子が法線のまわりに同じ向きに回ると、接触の座標系そのものが回る。
+このとき $\vect\xi$ も法線のまわりに角度
+\begin{equation}
+ \theta=\frac{\Delta t}{2}\left(\vect\omega_i+\vect\omega_j\right)^{\mathrm{mid}}\cdot\vect n^{\mathrm{mid}}
+ \label{eq:spin_angle}
+\end{equation}
+だけ回す。$\vect n^{\mathrm{mid}}$ は新旧の法線の和を規格化した中間の法線であり、角速度には中間時刻の値を使う。
+これは接触の座標系の回転であり、ねじりに対する抵抗ではない。
+二つの粒子が逆向きに回るねじりは、$\vect\xi$ を変えない。
+床は回らないので、床との接点ではこの回転を行わない。
+転がり抵抗のばね（第\ref{ch:rolling}章）と弾性床の各ばねも、同じ規則で輸送する。
+\input{figures/tangential}
+
+\section{部分滑りを解像する弾性床モデル}
+\label{sec:mdr}
+単一ばねは、接触域の全体が固着しているか、全体が滑っているかのどちらかしか表せない。
+斜め衝突の入射角が小さいと、接触域の外周だけが滑る部分滑りの時間が長く、接線方向の反発速度がこれに左右される\citep{Maw1976}。
+この場合のために、次元縮約法\citep{PopovHess2014,PopovHess2015}に基づく弾性床モデルを選べる。
+弾性床と球の形状の対応は、Lyashenko と Popov が衝突の計算に使ったものと同じである\citep{LyashenkoPopov2015}。
+ただし Lyashenko と Popov は滑りのない（摩擦係数が無限大の）衝突だけを解いている。
+GRAIN は、各ばねが自分の法線力の $\mu$ 倍に達すると滑るという次元縮約法の摩擦の規則\citep{PopovHess2014}を加え、
+部分滑りと全滑りを含む衝突を解く。この組合せの精度は、第\ref{sec:maw}節で Maw らの解と比べて確かめている。
+
+次元縮約法では、球の接触を、幅 $2a$ の一次元の弾性床に、形状 $g(x)=x^2/\Rs$ の剛体の圧子を押し込む問題に対応させる。
+床は互いに独立なばねの列であり、座標 $x$（$-a\le x\le a$）のばねが受ける法線の線荷重は $a^2-x^2$ に比例する。
+接触半幅の正の側を幅 $\Delta x$ の区間に分け、区間 $s$（$x_s^-\le x\le x_s^+$）に 3 次元のせん断変位 $\vect u_s$ を持たせる。
+負の側は対称なので、正の側の区間に含めて数える。
+次元縮約法の文献はせん断弾性率を $1/G^{*}_{\mathrm{MDR}}=(2-\nu_i)/(4G_i)+(2-\nu_j)/(4G_j)$ と定義し、
+幅 $\Delta x$ のばねの接線剛性を $G^{*}_{\mathrm{MDR}}\Delta x$ とする\citep{PopovHess2014}。
+$G^{*}_{\mathrm{MDR}}=4\Gs$ なので、正負の両側を合わせた区間の剛性は $8\Gs w_s$ になる。
+区間の接線剛性と Coulomb の上限は
+\begin{align}
+ k_s&=8\Gs w_s,\qquad w_s=\min(x_s^+,a)-x_s^-,\label{eq:mdr_stiffness}\\
+ f_s^{\max}&=\mu L\,\frac{\int_{x_s^-}^{\min(x_s^+,a)}(a^2-x^2)\dd x}{\int_0^a(a^2-x^2)\dd x}
+ \label{eq:mdr_cap}
+\end{align}
+である。全区間の剛性の和は式\eqref{eq:kt}の $k_t$ に、上限の和は $\mu L$ に一致する。
+区間の数は 128 である。
+
+各 step で、区間ごとに次の順で更新する。
+\begin{enumerate}
+ \item $\vect u_s$ を式\eqref{eq:transport}、\eqref{eq:spin_angle}で新しい接平面へ輸送する。
+ \item 接触域が広がって区間の接触幅が $w_s^{\mathrm{old}}$ から $w_s$ に増えたら、
+   $\vect u_s\leftarrow\vect u_s\,w_s^{\mathrm{old}}/w_s$ とする。新しく接触した部分はせん断変位を持たない。
+ \item $\vect u_s\leftarrow\vect u_s+\vect v_t^{\mathrm{mid}}\Delta t$ とする。
+ \item 試行値 $\vect f_s=-k_s\vect u_s-c_t(w_s/a)\vect v_t$ の大きさが $f_s^{\max}$ を超えたら、
+   大きさを $f_s^{\max}$ に制限し、式\eqref{eq:return_map}と同じ形で $\vect u_s$ を戻す。
+\end{enumerate}
+接触域の外に出た区間の変位は零にする。接線力は $\vect F_t=\sum_s\vect f_s$ である。
+線荷重は外周で零に近づくので、外周の区間から先に上限に達する。
+これによって、中央が固着し外周が滑る状態が自然に現れる（図\ref{fig:tangential}(b)）。
+
+区間の格子は、接点ができたときに、その衝突で予想される最大の接触半径の 1.25 倍までを覆うようにとる。
+予想には、接近速度から求めた Hertz 衝突の最大食い込み（式\eqref{eq:hertz_delta_max}）を使う。
+接触域がこの範囲を超えたときは、格子の幅を 2 倍にして、それまでの変位を線形補間で移す。
+
+\section{二つの接線モデルの使い分け}
+Maw らの斜め衝突の解析解との比較（第\ref{ch:validation}章）では、
+弾性床モデルの無次元反発速度の差は最大 約 0.04 であり、図の読み取り誤差と同じ程度である。
+単一ばねは同じ比較で最大 約 0.4 の差を持つ。この差は時間刻みを小さくしても残るモデルの誤差である。
+
+堆積の計算では、粒子は最終的に静止し、接線力は釣合いで決まる。
+この用途では計算量の少ない単一ばねを標準にする。
+斜め衝突の反発の向きや回転が結論を左右する計算では、弾性床モデルを選ぶ。
+弾性床モデルの検証は、付着のない弾性 Hertz 接触の範囲で行っている。
+付着、線形則、粘性と組み合わせたときは、式\eqref{eq:mdr_cap}の荷重の分配を同じ形のまま使う近似になる。
+また、次元縮約法で法線と接線の問題を独立に扱えるのは、二つの物体が弾性的に相似
+（$(1-2\nu_i)/G_i=(1-2\nu_j)/G_j$）な場合である\citep{PopovHess2014}。
+同じ材料の粒子どうしはこれを満たすが、床に粒子と異なる弾性定数を与えた場合は、床との接点でこの条件が崩れる。

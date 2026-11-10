@@ -1,0 +1,31 @@
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[pem diagram,x=0.82cm,y=1.35cm,
+  declare function={penv(\u)=\u*\u*\u*(10+\u*(-15+6*\u));}]
+  % ramp regions
+  \fill[PemOrange!10] (0,-1.2) rectangle (3,1.2);
+  \fill[PemOrange!10] (12,-1.2) rectangle (15,1.2);
+  % horizontal axis: time in periods; 15 periods with 3-period ramps
+  \draw[line width=0.4pt,black!50] (0,0)--(15,0);
+  \node[anchor=west] at (15.2,-1.2) {$f(t-t_0)$};
+  \draw[pem axis] (0,-1.2)--(0,1.5) node[anchor=south] {$X_b/A$};
+  \foreach \x in {0,3,6,9,12,15}{\draw (\x,-1.2)--(\x,-1.28) node[anchor=north,font=\footnotesize] {$\x$};}
+  \draw[line width=0.4pt] (0,-1.2)--(15,-1.2);
+  \foreach \y in {-1,0,1}{\draw (0.08,\y)--(-0.08,\y) node[anchor=east,font=\footnotesize] {$\y$};}
+  % envelope
+  \draw[PemOrange,dashed,line width=0.8pt] plot[domain=0:3,samples=40,variable=\t] ({\t},{penv(\t/3)}) -- (12,1)
+    -- plot[domain=12:15,samples=40,variable=\t] ({\t},{penv((15-\t)/3)});
+  \draw[PemOrange,dashed,line width=0.8pt] plot[domain=0:3,samples=40,variable=\t] ({\t},{-penv(\t/3)}) -- (12,-1)
+    -- plot[domain=12:15,samples=40,variable=\t] ({\t},{-penv((15-\t)/3)});
+  % displacement
+  \draw[PemBlue,line width=0.9pt] plot[domain=0:3,samples=91,variable=\t] ({\t},{penv(\t/3)*sin(360*\t)})
+    -- plot[domain=3:12,samples=271,variable=\t] ({\t},{sin(360*\t)})
+    -- plot[domain=12:15,samples=91,variable=\t] ({\t},{penv((15-\t)/3)*sin(360*\t)});
+  \node[font=\footnotesize] at (1.5,1.38) {立ち上げ};
+  \node[font=\footnotesize] at (7.5,1.38) {定振幅};
+  \node[font=\footnotesize] at (13.5,1.38) {立ち下げ};
+\end{tikzpicture}
+\caption[箱の振動の変位と包絡線]{箱の変位（式\eqref{eq:box_motion}の解析式の図示）。全 15 周期、立ち上げと立ち下げが各 3 周期の例である。
+破線は包絡線 $\pm S$ を表す。変位、速度、加速度は両端で連続に零につながる。}
+\label{fig:vibration}
+\end{figure}

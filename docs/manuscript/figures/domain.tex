@@ -1,0 +1,42 @@
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[pem diagram]
+  % floor
+  \fill[black!12] (-1.3,-0.45) rectangle (9.3,0);
+  \draw (-1.3,0)--(9.3,0);
+  \node[anchor=west] at (9.45,-0.22) {床};
+  % periodic boundaries
+  \draw[dashed] (0,0)--(0,5.0);
+  \draw[dashed] (8,0)--(8,5.0);
+  \node[pem note] at (0,5.3) {周期境界};
+  \node[pem note] at (8,5.3) {周期境界};
+  \node[pem note] at (4,4.75) {上側は開放};
+  % periodic image of the boundary-crossing grain
+  \draw[dashed,fill=PemGrain!35] (-0.05,0.55) circle (0.55);
+  \draw[dashed,fill=PemGrain!35] (9.1,0.55) circle (0.55);
+  % first layer
+  \foreach \x in {1.1,2.25,3.5,4.62,5.74,6.85,7.95}{\draw[pem grain] (\x,0.55) circle (0.55);}
+  % second layer
+  \foreach \x/\y in {1.675/1.488,2.875/1.455,4.06/1.497,6.295/1.50,7.4/1.503}{\draw[pem grain] (\x,\y) circle (0.55);}
+  % third layer
+  \draw[pem grain] (2.29,2.40) circle (0.55);
+  % falling grain
+  \draw[pem grain] (5.15,3.55) circle (0.55);
+  \draw[pem arrow,PemBlue] (5.15,3.55)--(5.15,2.65);
+  \node[PemBlue,anchor=west] at (5.25,2.9) {$\vect v_i$};
+  \draw[pem arrow,PemTeal] (5.6,3.75) arc (20:160:0.48);
+  \node[PemTeal,anchor=south] at (5.15,4.07) {$\vect\omega_i$};
+  % gravity
+  \draw[pem arrow,PemOrange] (9.0,4.4)--(9.0,3.2);
+  \node[PemOrange,anchor=west] at (9.1,3.8) {$\vect g$};
+  % box length
+  \draw[pem axis,{Latex[length=1.6mm]}-{Latex[length=1.6mm]}] (0,-0.8)--(8,-0.8);
+  \node[fill=white,inner sep=1.5pt] at (4,-0.8) {$L_x$};
+  % axes
+  \draw[pem axis] (-1.1,3.0)--(-0.3,3.0) node[anchor=west] {$x$};
+  \draw[pem axis] (-1.1,3.0)--(-1.1,3.8) node[anchor=south] {$z$};
+\end{tikzpicture}
+\caption[計算領域]{計算領域の断面の模式図。水平の 2 軸は周期境界、下側は床、上側は開放である。
+破線の円は、境界をまたぐ粒子の周期像を表す。粒子の位置と数は説明のためのもので、計算結果ではない。}
+\label{fig:domain}
+\end{figure}

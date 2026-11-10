@@ -1,0 +1,19 @@
+% Shared vector-figure styles; diagrams are typeset by the manuscript's XeLaTeX run.
+\definecolor{PemBlue}{HTML}{0077BB}
+\definecolor{PemTeal}{HTML}{009988}
+\definecolor{PemOrange}{HTML}{EE7733}
+\definecolor{PemInk}{HTML}{25313B}
+\definecolor{PemCyan}{HTML}{33BBEE}
+\definecolor{PemRed}{HTML}{CC3311}
+\definecolor{PemGrain}{HTML}{D9DDE1}
+\tikzset{
+  pem diagram/.style={font=\small\sffamily,draw=PemInk,line width=0.7pt},
+  pem arrow/.style={-{Latex[length=2mm]},line width=0.9pt},
+  pem axis/.style={-{Latex[length=1.6mm]},line width=0.6pt},
+  pem box/.style={draw=PemInk,rounded corners=1.5mm,fill=black!3,
+    align=flush center,minimum height=9mm,text width=32mm},
+  pem heading/.style={font=\small\sffamily\bfseries,align=center},
+  pem dot/.style={circle,fill=PemInk,inner sep=1.3pt},
+  pem note/.style={align=center,font=\small\sffamily},
+  pem grain/.style={draw=PemInk,fill=PemGrain,line width=0.6pt}
+}

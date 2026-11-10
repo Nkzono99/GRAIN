@@ -1,0 +1,158 @@
+\chapter{時間積分}
+\label{ch:integration}
+
+\section{速度に依存する力と履歴を持つ力}
+接触力は、位置だけでなく速度と履歴にも依存する。
+粘性力は step の終わりの速度を必要とし、その速度は同じ時刻の力で決まる。
+接線ばねと転がりばねは、step の間の相対運動を積分した量である。
+GRAIN は、位置と速度を同じ時刻に揃える速度 Verlet 法\citep{Swope1982}を基礎に、
+粘性力には予測した終端の速度を使い、履歴は中間時刻の速度で一度だけ進める。
+
+\section{1 step の手順}
+\label{sec:step}
+時刻 $t^n$ の位置、速度、角速度と、同じ時刻の力 $\vect F_i^n$、トルク $\vect T_i^n$ から、
+時間刻み $\Delta t$ だけ進める手順は次のとおりである（図\ref{fig:step}）。
+\begin{enumerate}
+ \item 前半の速度更新。中間時刻の速度と角速度を求め、保存する。
+ \begin{equation}
+  \vect v_i^\half=\vect v_i^n+\frac{\Delta t}{2}\frac{\vect F_i^n}{m_i},\qquad
+  \vect\omega_i^\half=\vect\omega_i^n+\frac{\Delta t}{2}\frac{\vect T_i^n}{I_i}
+  \label{eq:half_kick}
+ \end{equation}
+ \item 位置と姿勢の更新。$\vect x_i^{n+1}=\vect x_i^n+\Delta t\,\vect v_i^\half$ とし、
+   姿勢を $\vect\omega_i^\half$ で進める（第\ref{sec:orientation}節）。周期軸では位置を箱の中へ折り返す。
+ \item 終端の速度の予測。古い力をもう半 step 分使い、
+   $\tilde{\vect v}_i^{n+1}=\vect v_i^\half+\frac{\Delta t}{2}\vect F_i^n/m_i$ とする。角速度も同様に予測する。
+ \item 力の評価。新しい位置で接点を探す。接線ばねと転がりばねを、中間時刻の速度と中間の法線で $\Delta t$ だけ進める。
+   粘性の項は予測した $\tilde{\vect v}^{n+1}$、$\tilde{\vect\omega}^{n+1}$ で評価する。得られた力とトルクを $\vect F_i^{*}$、$\vect T_i^{*}$ とする。
+ \item 後半の速度更新。保存しておいた中間時刻の速度から、
+ \begin{equation}
+  \vect v_i^{n+1}=\vect v_i^\half+\frac{\Delta t}{2}\frac{\vect F_i^{*}}{m_i},\qquad
+  \vect\omega_i^{n+1}=\vect\omega_i^\half+\frac{\Delta t}{2}\frac{\vect T_i^{*}}{I_i}
+  \label{eq:second_kick}
+ \end{equation}
+ とする。
+ \item 力の再評価。履歴を進めずに、確定した $\vect v^{n+1}$、$\vect\omega^{n+1}$ で力を評価し直し、
+   次の step の $\vect F_i^{n+1}$、$\vect T_i^{n+1}$ とする。
+\end{enumerate}
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=4.5mm,
+ box/.style={draw,rounded corners,align=flush center,text width=104mm,
+   minimum height=8mm,fill=blue!4,font=\small},
+ arr/.style={-{Latex[length=2mm]},thick}]
+ \node[box] (a) {時刻 $t^n$ の状態と力 $\vect F^n$、$\vect T^n$};
+ \node[box,below=of a] (b) {前半の速度更新：$\vect v^\half$、$\vect\omega^\half$ を求めて保存};
+ \node[box,below=of b] (c) {位置と姿勢の更新、周期境界での折り返し};
+ \node[box,below=of c] (d) {終端の速度の予測：$\tilde{\vect v}^{n+1}$、$\tilde{\vect\omega}^{n+1}$};
+ \node[box,below=of d,fill=orange!10] (e) {接点の探索。履歴を中間時刻の速度で一度だけ進め、\\粘性を予測した速度で評価：$\vect F^{*}$、$\vect T^{*}$};
+ \node[box,below=of e] (f) {後半の速度更新：$\vect v^\half$ から $\vect v^{n+1}$、$\vect\omega^{n+1}$};
+ \node[box,below=of f,fill=orange!10] (g) {履歴を進めずに力を再評価：$\vect F^{n+1}$、$\vect T^{n+1}$};
+ \foreach \p/\q in {a/b,b/c,c/d,d/e,e/f,f/g}{\draw[arr] (\p)--(\q);}
+\end{tikzpicture}
+\caption[1 step の時間積分]{1 step の時間積分の手順。橙色の箱が力の評価であり、1 step に 2 回行う。
+接線ばねと転がりばねの履歴は、1 回目の評価でだけ進める。}
+\label{fig:step}
+\end{figure}
+
+4 番目の手順で履歴を進める速度は、式\eqref{eq:vt}を中間時刻の量で評価した
+\begin{equation}
+ \vect v_t^{\mathrm{mid}}=\vect v_{ij}^\half-\left(\vect v_{ij}^\half\cdot\vect n^{\mathrm{mid}}\right)\vect n^{\mathrm{mid}}
+  -\left(l_i^{\mathrm{mid}}\vect\omega_i^\half+l_j^{\mathrm{mid}}\vect\omega_j^\half\right)\times\vect n^{\mathrm{mid}},
+ \qquad \vect v_{ij}=\vect v_i-\vect v_j
+ \label{eq:vt_mid}
+\end{equation}
+である。$\vect n^{\mathrm{mid}}$ は前の step と新しい step の法線の和を規格化したもの、
+$l^{\mathrm{mid}}$ は新旧の腕の平均である。この速度を $\vect n^{\mathrm{mid}}$ から新しい法線の接平面へ輸送して、
+式\eqref{eq:xi_update}に使う。転がりの角速度（式\eqref{eq:rolling_velocity}）も同じく中間時刻の量で評価する。
+
+力が位置だけに依存するとき、この手順は速度 Verlet 法に一致する。
+履歴の増分は中点則で積分するので、滑らかな運動に対しては 2 次の精度を持つ。
+接触がないとき（自由落下）は、通常の速度 Verlet 法を使う。
+
+\section{離散化の誤差}
+接触の発生と消失、固着と滑りの切り替わりは、step の中で起こる時刻を補間しない。
+これらの事象は step の終わりで初めて検出されるので、事象のたびに $\Delta t$ に比例する誤差が入る。
+衝突の反発速度や、滑りを伴う運動を定量的に使う計算では、$\Delta t$ を半分にして結果の変化を確認する。
+静止した配置を作る計算では、最終状態は力の釣合いで決まる。
+ただし、どの釣合いの配置に落ち着くかは経路に依存するので、
+$\Delta t$ を変えると個々の粒子の最終位置は一般に変わる。
+
+\section{姿勢の更新}
+\label{sec:orientation}
+姿勢は、中間時刻の角速度による回転を、前の姿勢に左から掛けて進める。
+\begin{equation}
+ \vect h=\frac{\Delta t}{2}\vect\omega_i^\half,\qquad
+ \Delta q=\left(\cos\lVert\vect h\rVert,\;\frac{\sin\lVert\vect h\rVert}{\lVert\vect h\rVert}\vect h\right),\qquad
+ q_i^{n+1}=\frac{\Delta q\otimes q_i^n}{\lVert\Delta q\otimes q_i^n\rVert}
+ \label{eq:quaternion}
+\end{equation}
+角速度を空間座標系で表しているので、回転の増分は左から掛ける。
+$\lVert\vect h\rVert$ が小さいときは $\sin\lVert\vect h\rVert/\lVert\vect h\rVert$ を級数で評価し、回転がない場合も同じ式で扱う。
+step ごとに規格化して単位長を保つ。
+角速度が一定なら回転の増分は厳密であり、滑らかに変わる角速度に対しては 2 次の精度を持つ。
+Euler 角と違って、特定の向きで特異にならない。
+
+\section{箱と床の並進振動}
+\label{sec:vibration}
+粒子層を揺らして配置を変える準備のために、箱と床の全体を並進させられる。
+箱の変位を
+\begin{equation}
+ \vect X_b(t)=\vect A\,S(t)\sin\left[2\pi f(t-t_0)\right]
+ \label{eq:box_motion}
+\end{equation}
+とする。$\vect A$ は各軸の振幅、$f$ は周波数、$t_0$ は開始時刻である。
+$S(t)$ は開始と終了を滑らかにつなぐ包絡線で、開始側と終了側のそれぞれ $n_r$ 周期の間に、
+$u$ を 0 から 1 へ（終了側は 1 から 0 へ）進めて
+\begin{equation}
+ S=10u^3-15u^4+6u^5
+ \label{eq:envelope}
+\end{equation}
+とし、その間は $S=1$ とする。この 5 次の多項式は両端で 1 階と 2 階の微分が零になるので、
+箱の変位、速度、加速度は振動の開始と終了で連続に零につながる（図\ref{fig:vibration}）。
+\input{figures/vibration}
+
+粒子の位置と速度は、箱とともに動く座標系で保持する。
+この座標系は回転しないので、運動方程式の変更は重力を
+\begin{equation}
+ \vect g\;\rightarrow\;\vect g-\ddot{\vect X}_b(t)
+ \label{eq:effective_gravity}
+\end{equation}
+に置き換えることだけである。床、周期境界、接触の履歴はそのまま使える。
+$\ddot{\vect X}_b$ は式\eqref{eq:box_motion}を包絡線の微分も含めて解析的に微分して求める。
+第\ref{sec:step}節の手順では、前半の速度更新に時刻 $t^n$、後半に $t^{n+1}$ の加速度が使われる。
+慣性系の位置と速度は、保持している値に $\vect X_b$、$\dot{\vect X}_b$ を加えれば得られる。姿勢と角速度は変換を要しない。
+
+振動の強さは、定振幅の区間での加速度と重力の比
+\begin{equation}
+ \Gamma=\frac{\lVert\vect A\rVert(2\pi f)^2}{\lVert\vect g\rVert}
+\end{equation}
+で表されることが多い。ただし、振幅、周波数、周期数はそれぞれ配置に影響するので、$\Gamma$ だけで条件を代表させない。
+
+\section{時間刻みの選び方}
+\label{sec:dt}
+$\Delta t$ は、接触の固有時間を十分に分割する大きさに選ぶ。
+付着も粘性もない Hertz 衝突では、相対速度 $v$ の正面衝突の最大食い込みと接触時間は
+\begin{equation}
+ \delta_{\max}=\left(\frac{5\ms v^2}{4K}\right)^{2/5},\qquad
+ t_c=\frac45\,B\!\left(\tfrac25,\tfrac12\right)\frac{\delta_{\max}}{v}\simeq2.94\,\frac{\delta_{\max}}{v},\qquad
+ K=\frac43\Es\sqrt{\Rs}
+ \label{eq:hertz_delta_max}
+\end{equation}
+である\citep{Johnson1985}。$B$ はベータ関数である。
+静止に近い接点では、釣合いの食い込みでの微分剛性 $k_n'=2\Es a$ を使った $\sqrt{\ms/k_n'}$ が固有時間の目安になる。
+
+接触の固有時間は $\Es$ が大きいほど短い。実際の鉱物の Young 率（数十 GPa）では、
+数十 $\mathrm{\mu m}$ の粒子の $\Delta t$ は ns 以下になる。
+静止した配置を作る目的では、Young 率を下げた柔らかい粒子で計算し、
+静止時の食い込みが半径の $10^{-3}$ 以下に収まることを条件にする。
+柔らかい粒子は衝突の継続時間と食い込みを変える。食い込みがこの範囲にあれば、静止した配置の幾何への影響は小さいとみなす。
+
+例として、半径 $35\,\mathrm{\mu m}$、密度 $3000\,\mathrm{kg\,m^{-3}}$、$E=10^8\,\mathrm{Pa}$、$\nu=0.25$ の等しい二つの球が、
+引き剥がし力 $F_c=0.17\,\mathrm{\mu N}$ で引き合って釣り合う場合を見積もる。
+$\Es=5.3\times10^7\,\mathrm{Pa}$、$\Rs=17.5\,\mathrm{\mu m}$ から、食い込みは $\delta\simeq7\,\mathrm{nm}$（半径の $2\times10^{-4}$）、
+固有時間の目安は $\sqrt{\ms/k_n'}\simeq3\,\mathrm{\mu s}$ である。
+第\ref{ch:validation}章の配置は $\Delta t=0.1\,\mathrm{\mu s}$ で計算しており、この目安の約 30 分の 1 に当たる。
+
+箱を振動させる場合は、振動の 1 周期を少なくとも 20 step に分割することを要求する。
+これは必要条件であり、接触の固有時間に対する条件は別に満たす必要がある。

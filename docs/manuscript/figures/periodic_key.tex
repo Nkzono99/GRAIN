@@ -1,0 +1,42 @@
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[pem diagram]
+  % ---- panel (a): contact through the image of j ----
+  \node[pem heading] at (2.5,3.5) {(a) 横切る前};
+  \draw[dashed] (0,0)--(0,2.4);
+  \draw[dashed] (5,0)--(5,2.4);
+  \draw[pem axis] (-0.3,0)--(6.6,0) node[anchor=west] {$x$};
+  \foreach \x/\l in {0/0,5/L}{\node[anchor=north,font=\footnotesize] at (\x,-0.05) {$\l$};}
+  \draw[pem grain] (4.4,1.1) circle (0.6);
+  \node at (4.4,1.1) {$i$};
+  \draw[pem grain] (0.55,1.3) circle (0.6);
+  \node at (0.55,1.3) {$j$};
+  \draw[dashed,fill=PemGrain!35] (5.55,1.3) circle (0.6);
+  \node at (5.55,1.3) {$j'$};
+  \node[pem dot,fill=PemRed] at (4.97,1.2) {};
+  \node[pem note,align=left,anchor=north west] at (0.2,-0.55)
+    {$s=+1$，$c_i=0$，$c_j=0$\\$\kappa=s+c_i-c_j=1$};
+
+  % ---- panel (b): after i crossed the boundary ----
+  \node[pem heading] at (10.9,3.5) {(b) $i$ が境界を横切った後};
+  \draw[dashed] (8.4,0)--(8.4,2.4);
+  \draw[dashed] (13.4,0)--(13.4,2.4);
+  \draw[pem axis] (8.1,0)--(15.0,0) node[anchor=west] {$x$};
+  \foreach \x/\l in {8.4/0,13.4/L}{\node[anchor=north,font=\footnotesize] at (\x,-0.05) {$\l$};}
+  \draw[pem grain] (8.75,1.1) circle (0.6);
+  \node at (8.75,1.1) {$i$};
+  \draw[pem grain] (9.9,1.3) circle (0.6);
+  \node at (9.9,1.3) {$j$};
+  \node[pem dot,fill=PemRed] at (9.32,1.2) {};
+  \draw[pem arrow,PemBlue] (13.9,2.0) .. controls (12.0,3.1) and (10.2,3.0) .. (8.9,1.85);
+  \node[PemBlue,font=\footnotesize,fill=white,inner sep=1pt] at (11.4,2.78) {折り返し};
+  \draw[dotted,fill=none] (13.75,1.1) circle (0.6);
+  \node[pem note,align=left,anchor=north west] at (8.6,-0.55)
+    {$s=0$，$c_i=1$，$c_j=0$\\$\kappa=s+c_i-c_j=1$};
+\end{tikzpicture}
+\caption[周期像と接点のキー]{周期境界をまたぐ接点のキー。赤い点が同じ接点である。
+(a) 粒子 $i$ は、$j$ を箱の長さだけずらした像 $j'$ と接している。
+(b) 二つの粒子が右へ動き、$i$ が箱の右端を越えて折り返されると、像のずれ $s$ は 0 になり、$i$ の巻き数 $c_i$ が 1 になる。
+キー $\kappa$ は変わらないので、接線ばねと転がりばねの履歴を引き継げる。}
+\label{fig:periodic_key}
+\end{figure}

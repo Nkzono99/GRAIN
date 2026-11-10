@@ -1,0 +1,58 @@
+# All paths are relative to docs/manuscript. Every figure is an original explanatory vector diagram or a
+# plot of an analytic expression given in the text. None of them shows GRAIN simulation output.
+figure_trace:
+  - artifact_id: fig:domain
+    source_data: {dataset_id: model-definition, file: sections/02_model.tex}
+    transformation: {manual_derivation: "計算領域の節：周期境界、床、開放された上側、重力を断面で模式化。作図：figures/domain.tex"}
+    caption_claim: "水平の 2 軸は周期境界、下側は床、上側は開放である。"
+    limitations: ["粒子の位置と数は手で置いたもので、計算結果ではない。"]
+  - artifact_id: fig:contact_geometry
+    source_data: {dataset_id: contact-geometry-definition, file: sections/02_model.tex}
+    transformation: {manual_derivation: "式 eq:overlap、eq:arms、eq:pair_force の量を、食い込みを誇張した 2 球と床の接触に配置。作図：figures/contact_geometry.tex"}
+    caption_claim: "力とトルクは一つの共通接点で評価し、腕の和は中心間距離に等しい。"
+    limitations: ["食い込みは誇張してあり、寸法は実際の比を表さない。"]
+  - artifact_id: fig:flow
+    source_data: {dataset_id: run-loop-definition, file: sections/02_model.tex}
+    transformation: {manual_derivation: "初期配置から出力までの手順を有向図にした。作図：sections/02_model.tex の中"}
+    caption_claim: "一定の step ごとに静止の指標を評価し、条件を満たすと付着の有効化または終了へ進む。"
+    limitations: ["途中の保存と再開は省いている。"]
+  - artifact_id: fig:normal_laws
+    source_data: {dataset_id: analytic-normal-laws, file: sections/03_normal.tex}
+    transformation: {manual_derivation: "式 eq:hertz、eq:constant_adhesion、eq:jkr_delta、eq:jkr_force を、K=4E*/3 として a_bar=a(K/(pi W R^2))^(1/3)、F_bar=F/(pi W R)、delta_bar=delta(K^2/(pi^2 W^2 R))^(1/3) で規格化。JKR は F_bar=a_bar^3-sqrt(6 a_bar^3)、delta_bar=a_bar^2-sqrt(8 a_bar/3) を a_bar=0.5504..2.115 で描く。作図：figures/normal_laws.tex"}
+    caption_claim: "JKR の安定な枝は負の食い込みまで延び、最大の引張力は F_bar=-1.5 である。"
+    limitations: ["弾性力だけを示し、粘性力を含まない。一定の引き剥がし力は JKR と同じ F_c を与えた場合。"]
+  - artifact_id: fig:tangential
+    source_data: {dataset_id: tangential-history-definition, file: sections/04_tangential.tex}
+    transformation: {manual_derivation: "式 eq:transport の最小回転を 2 次元の図にし、式 eq:mdr_stiffness、eq:mdr_cap の区間と放物線の線荷重を並べた。作図：figures/tangential.tex"}
+    caption_claim: "接線ばねは法線と同じ回転で輸送する。弾性床では線荷重の小さい外周から先に滑る。"
+    limitations: ["固着域の幅は例であり、特定の荷重履歴に対応しない。区間の数は実際の 128 より少なく描いている。"]
+  - artifact_id: fig:rolling
+    source_data: {dataset_id: rolling-epsd-definition, file: sections/05_rolling.tex}
+    transformation: {manual_derivation: "式 eq:rolling_update、eq:rolling_limit を、一定の荷重と一方向の転がりについてモーメントと角度の関係として描いた。作図：figures/rolling.tex"}
+    caption_claim: "弾性モーメントは上限まで剛性 k_r で増え、上限の内側の値を保って静止できる。"
+    limitations: ["粘性の項と荷重の変化は示さない。"]
+  - artifact_id: fig:periodic_key
+    source_data: {dataset_id: periodic-key-definition, file: sections/06_contacts.tex}
+    transformation: {manual_derivation: "式 eq:key を 1 次元の例に適用：横切る前 s=1、c_i=0、横切った後 s=0、c_i=1。作図：figures/periodic_key.tex"}
+    caption_claim: "粒子が境界を横切っても接点のキーは変わらない。"
+    limitations: ["1 軸だけの例である。"]
+  - artifact_id: fig:step
+    source_data: {dataset_id: step-definition, file: sections/07_integration.tex}
+    transformation: {manual_derivation: "第 7 章の 1 step の 6 手順を有向図にした。作図：sections/07_integration.tex の中"}
+    caption_claim: "力は 1 step に 2 回評価し、履歴は 1 回目でだけ進める。"
+    limitations: ["箱の振動による重力の置き換えは示さない。"]
+  - artifact_id: fig:vibration
+    source_data: {dataset_id: analytic-box-motion, file: sections/07_integration.tex}
+    transformation: {manual_derivation: "式 eq:box_motion、eq:envelope を、全 15 周期、立ち上げと立ち下げ各 3 周期について X_b/A として描いた。作図：figures/vibration.tex"}
+    caption_claim: "変位、速度、加速度は振動の両端で連続に零につながる。"
+    limitations: ["変位だけを示す。周期数は例である。"]
+  - artifact_id: fig:deposition
+    source_data: {dataset_id: deposition-procedures, file: sections/08_deposition.tex}
+    transformation: {manual_derivation: "三つの生成手順と判定の段階を横向きの手順図にした。作図：figures/deposition.tex"}
+    caption_claim: "沈降後に付着を加える手順は、予備沈降と最終の 2 段階の判定を持つ。"
+    limitations: ["各区間の長さは時間に比例しない。"]
+  - artifact_id: fig:export
+    source_data: {dataset_id: export-definition, file: sections/09_export.tex}
+    transformation: {manual_derivation: "式 eq:shrink の一律な縮小を 2 球で、可視率の標本点を断面内の点で模式化。作図：figures/export.tex"}
+    caption_claim: "中心を保ったまま半径を縮めて表面を離し、鉛直の光に対する可視率で分割を選ぶ。"
+    limitations: ["食い込みは誇張してある。可視率の実際の標本は投影の円の中の 128 点である。"]

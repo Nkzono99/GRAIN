@@ -1,0 +1,40 @@
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[pem diagram,
+  step box/.style={pem box,text width=25mm,minimum height=11mm,font=\footnotesize\sffamily},
+  gate box/.style={step box,fill=PemOrange!12},
+  on box/.style={step box,fill=PemTeal!14}]
+  % row 1: rain
+  \node[pem heading,anchor=west] at (0,5.0) {雨降り};
+  \node[on box,anchor=west] (r1) at (0,4.1) {1 個ずつ投入\\（付着あり）};
+  \node[gate box,anchor=west] (r2) at (3.1,4.1) {最終の\\静止の判定};
+  \draw[pem arrow] (r1)--(r2);
+  % row 2: settle
+  \node[pem heading,anchor=west] at (0,2.8) {一括沈降};
+  \node[step box,anchor=west] (s1) at (0,1.9) {疎な格子に\\全粒子を配置};
+  \node[on box,anchor=west] (s2) at (3.1,1.9) {入力どおりの\\付着で沈降};
+  \node[gate box,anchor=west] (s3) at (6.2,1.9) {最終の\\静止の判定};
+  \draw[pem arrow] (s1)--(s2);
+  \draw[pem arrow] (s2)--(s3);
+  % row 3: settle then adhere
+  \node[pem heading,anchor=west] at (0,0.6) {沈降後に付着};
+  \node[step box,anchor=west] (a1) at (0,-0.3) {疎な格子に\\全粒子を配置};
+  \node[step box,anchor=west] (a2) at (3.1,-0.3) {沈降\\（付着なし）};
+  \node[gate box,anchor=west] (a3) at (6.2,-0.3) {予備沈降の\\判定};
+  \node[on box,anchor=west] (a4) at (9.3,-0.3) {付着を有効化\\再び緩和};
+  \node[gate box,anchor=west] (a5) at (12.4,-0.3) {最終の\\静止の判定};
+  \draw[pem arrow] (a1)--(a2);
+  \draw[pem arrow] (a2)--(a3);
+  \draw[pem arrow] (a3)--(a4);
+  \draw[pem arrow] (a4)--(a5);
+  % legend
+  \node[on box,text width=6mm,minimum height=4mm,anchor=west] (l1) at (9.3,4.3) {};
+  \node[anchor=west,font=\footnotesize\sffamily] at (l1.east) {付着が働いている区間};
+  \node[gate box,text width=6mm,minimum height=4mm,anchor=west] (l2) at (9.3,3.6) {};
+  \node[anchor=west,font=\footnotesize\sffamily] at (l2.east) {指標を連続して満たすまで待つ};
+\end{tikzpicture}
+\caption[三つの生成手順]{三つの生成手順。橙色の箱は静止の指標による判定で、条件を連続して満たすと次へ進む。
+緑色の箱は付着が働いている区間を表す。
+箱を振動させる場合は、沈降の区間の中に振動の時間を置き、その終了まで判定を保留する。}
+\label{fig:deposition}
+\end{figure}

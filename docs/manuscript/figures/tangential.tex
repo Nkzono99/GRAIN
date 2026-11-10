@@ -1,0 +1,49 @@
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[pem diagram]
+  \node[pem heading] at (2.3,4.1) {(a) 接線ばねの輸送};
+  \coordinate (o) at (2.3,1.0);
+  % old and new tangent planes
+  \draw[black!45,line width=0.5pt] ($(o)+(180:2.3)$)--($(o)+(0:2.3)$);
+  \draw[PemBlue!60,line width=0.5pt] ($(o)+(150:2.3)$)--($(o)+(-30:2.3)$);
+  % normals
+  \draw[pem arrow,black!55] (o)--($(o)+(90:2.2)$);
+  \node[black!65,anchor=south] at ($(o)+(90:2.2)$) {$\vect n^{\mathrm{old}}$};
+  \draw[pem arrow,PemBlue] (o)--($(o)+(60:2.2)$);
+  \node[PemBlue,anchor=south west] at ($(o)+(60:2.15)$) {$\vect n$};
+  % springs
+  \draw[pem arrow,black!55] (o)--($(o)+(0:1.7)$);
+  \node[black!65,anchor=south] at ($(o)+(0:1.75)+(0.15,0.02)$) {$\vect\xi$};
+  \draw[pem arrow,PemOrange] (o)--($(o)+(-30:1.7)$);
+  \node[PemOrange,anchor=north] at ($(o)+(-30:1.75)+(0.1,-0.05)$) {$\mathcal R\vect\xi$};
+  % rotation arcs
+  \draw[-{Latex[length=1.5mm]},line width=0.5pt] ($(o)+(88:1.3)$) arc (88:62:1.3);
+  \draw[-{Latex[length=1.5mm]},line width=0.5pt] ($(o)+(-2:1.1)$) arc (-2:-28:1.1);
+  \node[pem dot] at (o) {};
+  \node[pem note] at (2.3,-0.75) {同じ回転で接平面へ移す\\長さ $\lVert\vect\xi\rVert$ は変わらない};
+
+  \node[pem heading] at (10.2,4.1) {(b) 弾性床による部分滑り};
+  % axis of the foundation, contact half-width a = 2.6
+  \draw[pem axis] (7.2,0.6)--(13.4,0.6) node[anchor=west] {$x$};
+  \foreach \x/\l in {7.6/{-a},10.2/0,12.8/{a}}{\draw (\x,0.68)--(\x,0.52) node[anchor=north,font=\footnotesize] {$\l$};}
+  % stick and slip regions
+  \fill[PemTeal!14] (8.75,0.6) rectangle (11.65,3.45);
+  \fill[PemOrange!14] (7.6,0.6) rectangle (8.75,3.45);
+  \fill[PemOrange!14] (11.65,0.6) rectangle (12.8,3.45);
+  % parabolic line load, peak 2.5 at centre
+  \draw[PemInk,line width=0.9pt] plot[domain=-2.6:2.6,samples=50,variable=\t] ({10.2+\t},{0.6+2.5*(1-\t*\t/6.76)});
+  \node[anchor=south,font=\footnotesize] at (10.2,3.1) {線荷重 $\propto a^2-x^2$};
+  % springs of the foundation
+  \foreach \k in {0,...,12}{\draw[black!55,line width=0.5pt] ({7.8+0.4*\k},0.6)--({7.8+0.4*\k},{0.6+2.5*(1-(-2.4+0.4*\k)*(-2.4+0.4*\k)/6.76)});}
+  \node[PemTeal!70!black,font=\footnotesize] at (10.2,1.5) {固着};
+  \node[PemOrange!80!black,font=\footnotesize] at (8.17,2.75) {滑り};
+  \node[PemOrange!80!black,font=\footnotesize] at (12.23,2.75) {滑り};
+  \node[pem note] at (10.2,-0.75) {区間ごとに変位 $\vect u_s$ を保持する\\剛性 $8\Gs w_s$，上限は線荷重に比例};
+\end{tikzpicture}
+\caption[接線ばねの輸送と弾性床モデル]{接線の履歴の扱いの模式図。
+(a) 法線が $\vect n^{\mathrm{old}}$ から $\vect n$ へ回るとき、接線ばねを同じ最小の回転で新しい接平面へ移す。
+(b) 弾性床モデルでは、接触半幅を区間に分けて区間ごとに Coulomb の上限を課す。
+線荷重が小さい外周から先に上限に達し、中央の固着域と外周の滑り域が分かれる。
+固着域の幅は荷重と変位の履歴で決まり、図の位置は例である。}
+\label{fig:tangential}
+\end{figure}

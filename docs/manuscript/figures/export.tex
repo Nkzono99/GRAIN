@@ -1,0 +1,42 @@
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[pem diagram]
+  \node[pem heading] at (2.6,5.0) {(a) 半径の一律な縮小};
+  % original overlapping spheres (overlap exaggerated); shrunk spheres just touch
+  \coordinate (a) at (1.45,1.9);
+  \coordinate (b) at (3.75,1.9);
+  \draw[dashed,line width=0.6pt] (a) circle (1.25);
+  \draw[dashed,line width=0.6pt] (b) circle (1.25);
+  \draw[pem grain,draw=PemBlue] (a) circle (1.15);
+  \draw[pem grain,draw=PemBlue] (b) circle (1.15);
+  \node[pem dot] at (a) {};
+  \node[pem dot] at (b) {};
+  \draw[line width=0.5pt] (a)--(b);
+  \node[fill=PemGrain,inner sep=1pt,font=\footnotesize] at (1.45,1.55) {$\vect x_i$};
+  \node[fill=PemGrain,inner sep=1pt,font=\footnotesize] at (3.75,1.55) {$\vect x_j$};
+  \draw[-{Latex[length=1.5mm]},line width=0.5pt] (2.6,3.5)--(2.6,2.0);
+  \node[font=\footnotesize,anchor=south,align=center] at (2.6,3.47) {最も深い接点が\\ちょうど離れる};
+  \node[pem note] at (2.6,-0.9) {破線：DEM の球（食い込みあり）\\青：半径を $s$ 倍した球。中心は保つ};
+
+  \node[pem heading] at (10.2,5.0) {(b) 鉛直の光に対する可視率};
+  % lower sphere (centre (9.8,0.9), radius 1.2) partly shaded by an upper sphere (centre (11.0,3.1), radius 0.9)
+  \draw[pem grain] (9.8,0.9) circle (1.2);
+  \draw[pem grain] (11.0,3.1) circle (0.9);
+  % visible sample points
+  \foreach \x in {8.8,9.1,9.4,9.7,10.0}{
+    \draw[PemOrange,line width=0.6pt,-{Latex[length=1.4mm]}] (\x,4.6)--(\x,{0.9+sqrt(1.44-(\x-9.8)*(\x-9.8))});
+    \node[pem dot,fill=PemOrange] at (\x,{0.9+sqrt(1.44-(\x-9.8)*(\x-9.8))}) {};}
+  % shaded sample points
+  \foreach \x in {10.3,10.6,10.9}{
+    \draw[black!50,line width=0.6pt,-{Latex[length=1.4mm]}] (\x,4.6)--(\x,{3.1+sqrt(0.81-(\x-11.0)*(\x-11.0))});
+    \draw[black!50,line width=0.5pt,dotted] (\x,{3.1-sqrt(0.81-(\x-11.0)*(\x-11.0))})--(\x,{0.9+sqrt(1.44-(\x-9.8)*(\x-9.8))});
+    \node[font=\footnotesize,black!70,inner sep=0pt] at (\x,{0.9+sqrt(1.44-(\x-9.8)*(\x-9.8))}) {$\times$};}
+  \node[pem note] at (10.2,-0.9) {橙の点：可視\\$\times$：上の球に遮られる};
+\end{tikzpicture}
+\caption[重なりの除去と分割の選択]{帯電計算へ渡す形状の処理の模式図。
+(a) 全ての球の半径に同じ倍率を掛け、中心を保ったまま表面を離す。食い込みは誇張してある。
+最も深く食い込んでいた接点がちょうど離れ、他の接点には隙間が開く。
+(b) 下の球を上から見た投影の円の中の点について、鉛直の光線が他の球に遮られるかを調べる。
+可視な点が一つでもあれば、その球を細かく分割する。図は断面内の点だけを示す。}
+\label{fig:export}
+\end{figure}
