@@ -25,7 +25,7 @@ def _runner(executable=None):
         sibling = Path(sys.executable).parent / "grain-sim"
         found = str(sibling) if sibling.is_file() and os.access(sibling, os.X_OK) else shutil.which("grain-sim")
     if not found:
-        raise ValueError("Fortran runner not found; install with fpm install --profile release --prefix .venv or set GRAIN_EXECUTABLE")
+        raise ValueError("Fortran runner not found; reinstall grain-dem with pip, use make install PREFIX=/path/to/venv, or set GRAIN_EXECUTABLE")
     return found
 
 

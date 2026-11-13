@@ -40,3 +40,11 @@ jobs:
           export GRAIN_TEST_EXECUTABLE="$PWD/build/python-tests/bin/grain-sim"
           python -m unittest discover -s test/python -v
           python tools/check_runops.py build/runops-integration "$GRAIN_TEST_EXECUTABLE"
+      - name: Source, wheel, editable and Git installation contracts
+        if: matrix.profile == 'release'
+        env:
+          INSTALL_PROFILE: generic
+        run: |
+          python -m pip install build
+          python -m build --outdir build/package-dist
+          python tools/check_packaging.py build/package-dist

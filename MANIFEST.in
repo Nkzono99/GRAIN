@@ -1,4 +1,6 @@
 include fpm.toml
+include build.sh Makefile
+recursive-include env *.env *.md
 recursive-include src *.f90
 recursive-include app *.f90
 recursive-include examples *.toml

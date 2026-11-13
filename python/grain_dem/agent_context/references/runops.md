@@ -1,14 +1,15 @@
 # GRAIN with runops 2.8+
 
 The `grain-dem` Python package publishes entry point `grain` in `runops.adapters`.
-It contains the adapter and these skills, but the Fortran executable is installed separately with fpm.
+It contains the adapter and these skills; pip also builds and installs the Fortran executable.
 No runops dependency is required for standalone GRAIN; install the optional `[runops]` extra when needed.
 
 Use `runo init grain=/absolute/path/to/GRAIN` for a source installation, or preinstall its wheel
 in the project `.venv` and use `runo init grain --no-install`. The default executable name `grain`
 is the Python launcher, which searches for a sibling `grain-sim` before searching PATH.
 For a reproducible native executable hash, configure `local_source` or point `local_executable`
-at `grain-sim`, not the Python entry-point script. `pip install` alone does not build Fortran.
+at `grain-sim`, not the Python entry-point script. Select compiler settings with `INSTALL_PROFILE`
+(auto, generic, native, camphor, laurel, cinnamon, gardenia); see `env/README.md` in the repository.
 
 Recommended simulator config (source path belongs to the user's checkout):
 
@@ -18,7 +19,7 @@ adapter = "grain"
 package = "/absolute/path/to/GRAIN"
 resolver_mode = "local_source"
 source_repo = "/absolute/path/to/GRAIN"
-build_command = "fpm install --compiler gfortran --profile release --prefix ./install"
+build_command = "make install INSTALL_PROFILE=generic PREFIX=./install"
 executable = "install/bin/grain-sim"
 ```
 

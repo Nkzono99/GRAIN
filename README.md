@@ -21,12 +21,26 @@ Python 層で高さ別の充填率・配位数と 3D 図を作り、BEACH の球
 コマンドは `grain`、Fortran実行ファイルは `grain-sim`、Python配布名は `grain-dem`、
 import名は `grain_dem` です。旧名・保存データとの互換性は [改名と移行](docs/rename-grain.md) を参照してください。
 
-Fortran コンパイラ（gfortran）、[fpm](https://fpm.fortran-lang.org/)、Git が必要です。
-初回ビルドでは toml-f v0.5.1 を取得します。以下はローカル計算機または計算ノード上で実行します。
+Python 3.11以降、Bash、Git、Fortranコンパイラ（gfortranまたはIntel ifx）が必要です。
+pipでPython CLIとFortran実行ファイルをまとめてビルド・インストールできます。
+以下はローカル計算機または計算ノード上で実行します。
 
 ```bash
-fpm build --profile release
-fpm run --profile release -- examples/free_fall.toml
+INSTALL_PROFILE=generic python -m pip install \
+  'grain-dem @ git+https://github.com/Nkzono99/GRAIN.git'
+# KUDPCの例: INSTALL_PROFILE=laurel（camphor/cinnamon/gardeniaも選択可）
+```
+
+`INSTALL_PROFILE=auto`が既定で、loaded Sys moduleまたはhostnameから環境を選びます。
+`env/`でコンパイラと最適化を管理します。設定・上書き・CPU互換性は
+[環境別ビルド](env/README.md)を参照してください。pipの隔離ビルドではfpmも導入されます。
+
+source checkoutでの開発には[fpm](https://fpm.fortran-lang.org/) 0.12以上を用意します。
+初回ビルドではtoml-f v0.5.1を取得します。
+
+```bash
+make build INSTALL_PROFILE=generic
+make run INSTALL_PROFILE=generic ARGS="-- examples/free_fall.toml"
 ```
 
 通常の実行形式は **`grain CONFIG.toml`**、Fortran単体なら **`grain-sim CONFIG.toml`** です。
@@ -54,12 +68,11 @@ fpm run --profile release -- examples/periodic_floor.toml
 ## 堆積と BEACH への出力
 
 Python 3.11 以降と NumPy が必要です。描画には matplotlib を追加します。
-Fortran 実行ファイルと Python CLI は別々にインストールします。
+pipでFortran実行ファイルとPython CLIを同じ環境へインストールします。
 
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -e '.[plot]'
-fpm install --profile release --prefix .venv
 mkdir -p work/lunar80
 cp examples/lunar80.toml work/lunar80/grain.toml
 .venv/bin/grain work/lunar80/grain.toml
@@ -105,7 +118,7 @@ runopsからも同じ雛形を使い、seedや振動条件を変えた入力をr
 ## テスト
 
 ```bash
-fpm test
+make test INSTALL_PROFILE=generic
 fpm run --runner "python3 tools/check_cli.py"
 .venv/bin/python -m unittest discover -s test/python -v
 ```

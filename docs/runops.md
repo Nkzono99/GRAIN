@@ -2,7 +2,7 @@
 
 GRAINは `runops.adapters` の `grain` entry point と、ケース設計・出力解析の2つの
 skillをPython packageに同梱します。runops本体への専用adapter追加は不要です。
-現在はGRAINのsource checkoutまたはそこから作ったwheelを使います。
+GRAINのsource checkout、Git URL、またはそこから作ったwheelを使います。
 
 ## パラメータファイルで実行する
 
@@ -12,7 +12,6 @@ Fortran実行ファイルとPython packageを同じ仮想環境に入れます�
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -e '.[runops]'
-fpm install --compiler gfortran --profile release --prefix .venv
 .venv/bin/grain init work/packing30/grain.toml
 # 上で作ったTOMLを編集する
 .venv/bin/grain work/packing30/grain.toml
@@ -28,7 +27,9 @@ seed、半径分布、dt、step上限、静止判定、振動、出力、checkpo
 
 `grain` は同じPython環境の `bin/grain-sim` を探すので、仮想環境のactivateは不要です。
 `GRAIN_EXECUTABLE` または互換の `run --executable` で明示した実行ファイルがあれば優先します。
-Fortran自体のインストールは `pip install` と別です。解析・BEACH変換のCLIは後処理のために残します。
+`pip install`がFortranもビルドします。`INSTALL_PROFILE=laurel`等で環境を選べます。
+設定・Git URLからのインストールは[環境別ビルド](../env/README.md)を参照してください。
+Fortran変更後は`make install INSTALL_PROFILE=laurel PREFIX="$PWD/.venv"`で更新できます。
 
 ## projectの準備
 
@@ -55,7 +56,7 @@ adapter = "grain"
 package = "/path/to/GRAIN"
 resolver_mode = "local_source"
 source_repo = "/path/to/GRAIN"
-build_command = "fpm install --compiler gfortran --profile release --prefix ./install"
+build_command = "make install INSTALL_PROFILE=generic PREFIX=./install"
 executable = "install/bin/grain-sim"
 ```
 
