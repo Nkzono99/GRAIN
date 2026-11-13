@@ -93,7 +93,8 @@ adapterは出力先を `work/particles.csv`, `contacts.csv`, `summary.json`, `di
 堆積の `converged` と `geometry_converged` は指定したscopeと一致する場合に成功です。
 `max_steps` はsolverがexit 0でもrunops上では失敗として扱い、未静止を完了としません。
 明示配置の `completed` は指定step数の計算完了を意味します。summaryや最終粒子CSVが欠けても失敗です。
-`runo summarize` ではrunops判定と元の `solver_status` を両方確認できます。
+`runo sync` 後の `runo status` でrunopsの判定を確認し、`work/summary.json` の
+`status` でsolverの停止理由を確認します。runops 2.9では `runo summarize` は廃止されています。
 進捗は診断CSVの累積stepで、静止による早期終了は予測しません。
 
 ```bash

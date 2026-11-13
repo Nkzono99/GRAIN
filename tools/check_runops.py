@@ -16,6 +16,7 @@ import sys
 import tomllib
 
 import tomli_w
+from grain_dem.runops_adapter import Adapter
 
 
 def main():
@@ -86,17 +87,16 @@ interval = 2
 
     original_id, original = create("smoke")
     execute(original)
-    runo("summarize", original_id)
+    assert Adapter().summarize(original)["status"] == "completed"
     continued_id, continued = create("--from", original_id, "--continue", "--set", "run.steps=10")
     execute(continued)
-    runo("summarize", continued_id)
+    assert Adapter().summarize(continued)["status"] == "completed"
     _, full = create("smoke", "--set", "run.steps=10")
     execute(full)
     assert (continued / "work/particles.csv").read_bytes() == (full / "work/particles.csv").read_bytes()
     assert (continued / "input/restart.bin").is_file()
     assert tomllib.loads((continued / "input/grain.toml").read_text())["checkpoint"]["restart"] == "restart.bin"
 
-    from grain_dem.runops_adapter import Adapter
     from runops.config import load_config
     from runops.manifest import Manifest, RunState
     from runops.ops.sync import sync_run

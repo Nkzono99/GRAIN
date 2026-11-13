@@ -45,7 +45,9 @@ The adapter applies dotted keys (including array indices) and rewrites output pa
 Output filenames are managed by the adapter; customize cadence and physical settings in TOML.
 Missing/malformed summary, missing final particles, or `max_steps` are adapter failures.
 `converged`/`geometry_converged` require the matching stopping scope; explicit `completed`
-requires the requested step count. `summarize` retains `solver_status` alongside runops status.
+requires the requested step count. Use `runo sync` and `runo status` for run state and
+`work/summary.json` for the solver's stop reason. runops 2.9 removed `runo summarize`;
+the adapter's Python `summarize()` still retains `solver_status` alongside runops status.
 Progress is cumulative steps toward the upper limit; settling can terminate early, so its ETA
 is an upper-limit estimate, not a prediction of convergence time.
 
