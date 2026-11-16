@@ -1,4 +1,4 @@
-# Sample radii only: no settling. SI units; see docs/radius-distributions.md.
+# Sample radii only: no settling. SI units; see docs/guide/radius-distributions.md.
 [run]
 dt = 1e-7
 steps = 0

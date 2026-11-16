@@ -14,7 +14,7 @@ module grain_config
   private
   public :: config_t, read_config, parse_config
 
-  ! See docs/inputs.md for defaults and supported keys.
+  ! See docs/reference/input.md for defaults and supported keys.
   type :: config_t
     real(dp) :: dt = 0.0_dp
     integer :: steps = 0

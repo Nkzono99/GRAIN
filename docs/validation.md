@@ -1,79 +1,119 @@
-# 段階 0 の検証記録
+# 検証
 
-以下は段階 0 時点の記録です。接触を追加した後の結果は
-[段階 1 の検証](validation-stage1.md) を参照してください。
+GRAIN の各モデルを何と比べ、どこまで一致したかの要約です。
+実行環境、job、コマンド、途中の経緯は [検証記録](records/README.md) にあります。
+テストの実行方法は [開発ガイド](development.md#テスト) を参照してください。
 
-2026-11-09 に KUDPC System B の計算ノードで検証。
-制御元は gardenia13（ログインノード）で、SysB に切り替えて実行した。
-使用環境は GNU Fortran 8.5.0、fpm 0.12.0、toml-f v0.5.1
-（`51a26158c6d52bbc59cb482bdd13f00d7fd032a3`）。
+## 自動テスト
 
-| 項目 | 合格基準 | 結果 |
+| 層 | 実行 | 主な内容 |
 |---|---|---|
-| 初回 debug ビルド | 警告・コンパイルエラーなし | 合格、job `26673229`、xb0111 |
-| `test_free_fall` | 1000 ステップ、月面重力・全軸重力・無重力で解析解と一致 | debug / release 合格 |
-| `test_integrator` | 中実球の質量・慣性と全軸の一定力・一定トルクの応答 | debug / release 合格 |
-| `test_config` | 既定値、SI 値、配列順、入力拒否、ファイル相対パス | debug / release 合格 |
-| CLI 8 件 | 解析解、CSV 列、再現性、0 ステップ、help、入力・出力エラー、相対・絶対パス | debug / release 合格 |
+| Fortran | `fpm test` | 自由落下、積分器、入力の検査、接触の幾何、V1–V6 の解析解、Maw の斜め衝突、振動 |
+| 実行ファイル | `fpm run --runner "python3 tools/check_cli.py"` | CSV の列、入力エラー、相対パス、seed の再現性、半径分布、停止条件、付着の切替、snapshot、checkpoint からの再開の完全一致 |
+| Python | `python -m unittest discover -s test/python` | 充填率・配位数、周期境界の重なり除去、可視率、snapshot の新旧形式、V9、可視化、runops adapter、ビルド |
+| 配布 | `tools/check_packaging.py`、`tools/check_runops.py` | wheel・sdist・editable・Git からのインストール、runops でのケース作成と再開 |
 
-自由落下は 2 粒子、`dt = 1e-5 s`、`t = 0.01 s`。
-位置の絶対誤差は `1e-15 m` 以下、速度は `1e-13 m/s` 以下、
-角速度は初期値と完全一致、機械的エネルギーの相対誤差は `2e-12` 以下を合格条件とする。
-単なる終了確認ではなく、解析式 `x = x0 + v0 t + g t²/2`、`v = v0 + gt` と比較する。
+CI（GitHub Actions）は debug と release の両方でこれらを実行します（`check_packaging.py` は release のみ）。
 
-本検証は段階 0 の自由落下だけを対象とする。PLAN.md の V1〜V9 は未検証。
-GitHub Actions の workflow は追加済みだが、GitHub 側での実行結果はまだ無い。
+## 接触と時間積分（V1–V6）
 
-## 実行コマンド
+| 番号 | 試験 | 比較の相手 | 合格基準 | 結果 |
+|---|---|---|---|---|
+| V1 | 弾性 Hertz の正面衝突（R = 35 µm、相対速度 0.02 m/s） | 接触時間・最大食い込みの解析解 | 相対誤差 2×10⁻⁵、接触時間 0.1% | 合格（接触時間 6.7633 µs） |
+| V1 | 線形・減衰（e = 0.8） | 引張を切った減衰振動の解析解 | 絶対誤差 3×10⁻⁴ | 合格（0.80814） |
+| V1 | Hertz・減衰（e = 0.9） | 入力の反発係数 | 差 0.01 以下 | 合格（0.90220） |
+| V2 | 球と床の全滑り | Coulomb の力積 | vx 1×10⁻⁵ m/s、ωy 2×10⁻⁶ rad/s | 合格 |
+| V2 | 固着・部分滑りを含む斜め衝突（`mdr`） | Maw et al. (1976) Fig. 2 の 12 点 | 最大差 0.06 以下 | 合格（最大差 0.043、dt 半減の差 ≤ 0.003） |
+| V3 | 斜面の滑りと純転がり | 解析解 | 速度 2×10⁻⁷ m/s、角速度 5×10⁻⁷ rad/s | 合格 |
+| V3 | 斜面での EPSD の静止 | 力とモーメントの釣合い | 絶対誤差 2×10⁻⁶ | 合格 |
+| V4 | 床の上の減衰振動 | 解析解 | 正規化した最大誤差 3×10⁻⁵ | 合格（2.4×10⁻⁶） |
+| V5 | 荷重を保ったまま周期境界を横切る接点 | エネルギー保存、履歴の連続性 | 相対誤差 2×10⁻⁷ | 合格（9.6×10⁻¹³） |
+| V6 | 準静的な引き剥がし | Fc（一定）、JKR の極小 | 相対誤差 10⁻⁸（一定）、10⁻¹⁰（JKR） | 合格 |
+| V6 | 捕獲と反発の境界 | 一定付着＋線形ばねの厳密解、弾性 JKR のエネルギー障壁 | 臨界速度の 0.8 倍で捕獲、1.2 倍で反発。反発速度の誤差 3×10⁻⁶ m/s（一定）、0.3%（JKR） | 合格 |
 
-事前に `hostname -f`、`module list`、`spartition`、`qgroup` を確認した。
-SysG / SysC では利用可能なキューが表示されず、SysB では `<queue>` が利用可能だった。
-以下はその環境で実行したコマンドであり、今後もキューの利用可否を確認してから使う。
+ほかに、セル法と総当たりの接点集合の一致、作用反作用と共通接点のトルクの総和、
+法線が回転するときの接線ばねの長さの保存、結合した接線振動の厳密解との一致を検査しています。
 
-初回ビルド（終了コード 0）:
+### V2 斜め衝突
 
-```bash
-module switch SysG/2022 SysB/2022
-tssrun -p <queue> -t 0:10:00 --rsc p=1:t=2:c=2 bash -lc '
-  cd <work>/Github/GRAIN &&
-  OMP_NUM_THREADS=2 fpm build --compiler gfortran --profile debug \
-    --flag "-Wall -Wextra -Wimplicit-interface -fcheck=all -fbacktrace"
-'
-```
+単一ばねの `mindlin` は Maw の比較で最大約 0.43 ずれ、この基準を満たしません。
+部分滑りが結果を左右する用途では `mdr` を使ってください。
+V6 は一定力則と弾性 JKR の範囲の検証で、Thornton–Ning の弾塑性モデルは対象外です。
 
-全検証（job `26673757`、xb0063、終了コード 0）:
+## 独立な DEM との比較（V7）
 
-```bash
-module switch SysG/2022 SysB/2022
-tssrun -p <queue> -t 0:10:00 --rsc p=1:t=2:c=2 bash -lc '
-  cd <work>/Github/GRAIN &&
-  export OMP_NUM_THREADS=2 &&
-  fpm test --compiler gfortran --profile debug \
-    --flag "-Wall -Wextra -Wimplicit-interface -fcheck=all -fbacktrace" &&
-  fpm run --compiler gfortran --profile debug \
-    --flag "-Wall -Wextra -Wimplicit-interface -fcheck=all -fbacktrace" \
-    --runner "python3 tools/check_cli.py" &&
-  fpm test --compiler gfortran --profile release &&
-  fpm run --compiler gfortran --profile release --runner "python3 tools/check_cli.py"
-'
-```
+LAMMPS（22 Jul 2025 Update 4）の granular package で、同じ初期配置から付着・転がり抵抗なしの 80 球を
+0.2 s 堆積させ、内部の充填率 φ と配位数 Z を比べました（`tools/compare_lammps.py`）。
+許容値は事前に決めた φ の差 0.05 以下、Z の差 1.0 以下です。
 
-ローカルの詳細ログは `build/verification/stage0.log` に保存した（Git 管理対象外）。
+| seed | φ GRAIN | φ LAMMPS | 差 | Z GRAIN | Z LAMMPS | 差 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 42 | 0.5808 | 0.5671 | 0.014 | 4.571 | 4.566 | 0.005 |
+| 73 | 0.5542 | 0.6031 | 0.049 | 4.672 | 4.930 | 0.258 |
 
-最後に、最大ステップ数でのループ終端の整数オーバーフローを避けるため、
-CLI のループ変数を 64 bit に変更した。変更後に両 profile の CLI 8 件を再実行し、
-全件合格した（job `26673771`、xb0236、終了コード 0）。コア・入力・Fortran テストは変更していない。
+法線粘性の係数は解析的な換算で一致させ、軌跡や充填率への合わせ込みはしていません。
+当時の LAMMPS の Tsuji 型減衰は √2 を欠いていたため換算が必要でした。この点は LAMMPS の PR #5116 で修正されています。
+薄い層の 2 seed の比較なので、無限系の充填率の再現や分布の同等性を示すものではありません。
+参考に、文献の無限系の値は摩擦なしの単分散で φ ≈ 0.64・Z ≈ 6、摩擦ありで φ ≈ 0.55〜0.60・Z ≈ 4〜4.5 です（Silbert et al. 2002、Song et al. 2008）。
+計画にあった 2 次元版との比較（V8、任意）は行っていません。
+データは [validation/stage4/v7/](../validation/stage4/v7/) にあります。
 
-```bash
-module switch SysG/2022 SysB/2022
-tssrun -p <queue> -t 0:05:00 --rsc p=1:t=2:c=2 bash -lc '
-  cd <work>/Github/GRAIN &&
-  export OMP_NUM_THREADS=2 &&
-  fpm run --compiler gfortran --profile debug \
-    --flag "-Wall -Wextra -Wimplicit-interface -fcheck=all -fbacktrace" \
-    --runner "python3 tools/check_cli.py" &&
-  fpm run --compiler gfortran --profile release --runner "python3 tools/check_cli.py"
-'
-```
+## 月面条件の 80 球
 
-再確認のログは `build/verification/stage0-cli-final.log` に保存した。
+BEACH に渡した配置です（[examples/lunar80.toml](../examples/lunar80.toml)、データは [validation/stage4/lunar80/](../validation/stage4/lunar80/)）。
+半径 35 µm の 80 球、350 × 350 µm の x/y 周期箱、`settle_then_adhere`、μr = 0.2、Fc = 0.17 µN、seed 42 です。
+付着前の予備条件を 10⁻¹⁷ J・残差 0.5、最終条件を 10⁻²⁰ J・残差 10⁻³・δ/R 10⁻³ とし、
+0.1529 s に付着を有効にして 0.1666 s に静止しました。
+
+| 指標 | 値 |
+|---|---:|
+| 内部の充填率（目標 0.48 ± 0.02） | 0.4931 |
+| 全体の充填率 | 0.3901 |
+| 内部の配位数（床を除く） | 3.737 |
+| 層の高さ | 300.64 µm |
+| 接点数 | 149（粒子間 133、床 16） |
+| 最終の運動エネルギー | 1.04×10⁻²⁵ J |
+| 最大の力・トルクの残差 | 3.36×10⁻⁴ |
+| 最大 δ/R | 2.60×10⁻⁴ |
+
+準備の手順と μr を変えた試行（いずれも同じ最終条件）:
+
+| 手順 | μr | 内部 φ | 結果 |
+|---|---:|---:|---|
+| `rain`（間隔 2 ms） | 0.1 | 0.479 | 0.5 s で未収束（回転のエネルギーが残る） |
+| `settle_then_adhere`、予備条件 = 最終条件 | 0.1 | 0.532 | 0.268 s で収束。目標より密 |
+| 同上 | 0.2 | 0.497 | 0.5 s で未収束（付着前の揺らぎが残る） |
+| 同上 | 0.3 | 0.454 | 0.5 s で未収束（付着後も最終条件に届かない） |
+| **`settle_then_adhere`、予備 10⁻¹⁷ J・残差 0.5** | **0.2** | **0.493** | **0.167 s で収束（採用）** |
+
+BEACH への変換（V9 を含む）:
+
+- 規則配置（regolith3 の 6 球）を GRAIN の CSV に書いて変換し直すと、座標と半径が完全に一致しました（V9）。
+- 80 球は半径を一律 0.99979 倍して全接点を離し、`tools/accept_packing.py` の 16 項目に合格しました。
+- s3 の球 71 個、s2 の球 9 個、床 800 panel の計 94,560 panel の case が、
+  BEACH の schema 検査と Fortran の preflight に合格しました。
+
+1 seed・数層の形状を準備した例で、月面全体の統計や μr を実測に合わせた結果ではありません。
+力の分布を調べるときは、seed、粒度、メッシュへの感度を別に確かめてください。
+
+## その他の機能
+
+| 機能 | 検証 |
+|---|---|
+| 半径分布 | 4096 粒子で各分布の累積確率と境界への集積を解析値と比較（許容差 0.025）。全分布・両境界モードで途中再開が連続実行と一致 |
+| 姿勢 | 世界座標系での合成順、一定角速度の多回転、極小角速度、単位長の維持。80 球の再計算で全 333 snapshot の `max \|q·q − 1\|` が 4.4×10⁻¹⁶ |
+| 振動 | 自由粒子の慣性系での放物運動、連続接触する線形ばねの強制振動の解析解、dt 半減での二次収束、振動中の再開の一致 |
+| 再開 | MDR・EPSD の履歴、乱数、姿勢を含め、checkpoint 前後で粒子・接点 CSV が byte 単位で一致 |
+
+## 30 球の振動比較
+
+半径 35 µm の 30 球を 3 seed で、無振動と鉛直振動（150 Hz、振幅 3.5 µm、Γ ≈ 1.92、付着前）を比べました。
+全ケースが `geometry_converged` に達し、3 seed とも振動後に層が薄く平らになり、全体の充填率が 1.2〜5.1 ポイント増えました。
+条件と結果は [validation/vibration30/](../validation/vibration30/README.md) にあります。
+3 seed の予備的な比較で、振動強度・周波数・粒径への一般化には追加の比較が必要です。
+
+## 参考文献
+
+- Maw, N., Barber, J. R., & Fawcett, J. N. (1976). The oblique impact of elastic spheres. *Wear*, 38, 101–114.
+- Silbert, L. E., Ertaş, D., Grest, G. S., Halsey, T. C., & Levine, D. (2002). Geometry of frictionless and frictional sphere packings. *Physical Review E*, 65, 031304.
+- Song, C., Wang, P., & Makse, H. A. (2008). A phase diagram for jammed matter. *Nature*, 453, 629–632.

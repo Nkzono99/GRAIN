@@ -1,8 +1,10 @@
 # 半径分布の検証（2026-11-10）
 
+> 2026-11-10 の記録です。名称（PEM3D）、パス、テストの件数は記録時のままです。現在の仕様と手順は [文書の入口](../README.md) から辿ってください。
+
 正規分布、対数一様分布、粒子数ヒストグラムと、上下限への `clip` を追加した。
 既存の `fixed`、`uniform`、`lognormal` と既定の `truncate` を維持している。
-設定の定義は [radius-distributions.md](radius-distributions.md) を参照。
+設定の定義は [半径分布](../guide/radius-distributions.md) を参照。
 
 ## 条件と結果
 
@@ -24,7 +26,7 @@
 | 同梱の分布サンプリング用 TOML 2 本 | 合格。各 4096 粒子が 20–60 µm に収まる |
 
 debug / release とも Fortran 7 本、CLI 28 件が合格し、Python の解析・BEACH 出力 9 件も合格した。
-ログは [validation/radius-distributions/](../validation/radius-distributions/) に保存した。
+ログは [validation/radius-distributions/](../../validation/radius-distributions/) に保存した。
 これは半径生成と既存機能の回帰検証であり、実測への分布の当てはめや、多分散配置の
 充填率・静止までの検証は含まない。
 

@@ -1,4 +1,4 @@
-# SI units. Reproducible 80-sphere lunar packing; see docs/deposition.md.
+# SI units. Reproducible 80-sphere lunar packing; see docs/guide/packing.md.
 [run]
 dt = 1e-7
 steps = 5000000

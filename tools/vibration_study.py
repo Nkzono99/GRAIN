@@ -54,7 +54,7 @@ def prepare(args):
             source = tree / "lunar80.toml"
             text = source.read_text()
             replacements = {
-                "# SI units. Reproducible 80-sphere lunar packing; see docs/deposition.md.":
+                "# SI units. Reproducible 80-sphere lunar packing; see docs/guide/packing.md.":
                     "# 30 spheres: matched waiting window, with/without pre-adhesion vibration.",
                 "count = 80": "count = 30",
                 "lengths = [3.5e-4, 3.5e-4, 0.0]": "lengths = [2.4e-4, 2.4e-4, 0.0]",

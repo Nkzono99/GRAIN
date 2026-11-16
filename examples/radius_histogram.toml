@@ -1,5 +1,5 @@
 # Illustrative NUMBER histogram, not measured lunar data. Radii in metres.
-# Sample only: no settling. See docs/radius-distributions.md.
+# Sample only: no settling. See docs/guide/radius-distributions.md.
 [run]
 dt = 1e-7
 steps = 0

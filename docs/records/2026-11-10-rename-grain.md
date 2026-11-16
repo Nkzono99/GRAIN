@@ -1,5 +1,7 @@
 # PEM3DからGRAINへ
 
+> 2026-11-10 の記録です。名称（PEM3D）、パス、テストの件数は記録時のままです。現在の仕様と手順は [文書の入口](../README.md) から辿ってください。
+
 正式名称は **GRAIN — Granular Regolith Assembly and Interaction Numerics** です。
 
 | 対象 | 新しい名前 |
@@ -29,7 +31,7 @@ PyPIの [grain](https://pypi.org/project/grain/) は別のライブラリに使�
 
 ## runops
 
-新規projectは `runo init grain=/path/to/GRAIN` で作ります。詳細は [runops利用ガイド](runops.md)。
+新規projectは `runo init grain=/path/to/GRAIN` で作ります。詳細は [runops で運用する](../guide/runops.md)。
 新しいrunの入力は `input/grain.toml` に保存されます。
 既存projectの `adapter="pem3d"` も互換entry pointで解決でき、旧入力を読めます。
 checkpoint再開では旧runを変更せず、新runへ状態をコピーします。

@@ -41,7 +41,7 @@ GRAIN が採用するモデルとアルゴリズムをまとめた、日本語�
 
 図は全て模式図か、本文の解析式をそのまま描いたものです。GRAIN の計算結果を描いた図はありません。
 各図の根拠となる節・式と適用限界は [figures/figure_trace.yaml](figures/figure_trace.yaml) に記録しています。
-80 球の配置の 3D 図と動画は [80球の可視化](../lunar80-visualization.md) を参照してください。
+80 球の配置の 3D 図と動画は [80 球の可視化の記録](../records/2026-11-10-lunar80-visualization.md) を参照してください。
 
 ## 書き方の方針
 
@@ -51,16 +51,16 @@ GRAIN が採用するモデルとアルゴリズムをまとめた、日本語�
 
 | 章 | 主な実装・文書 |
 | --- | --- |
-| 2 状態量・接触の幾何 | `src/grain_particles.f90`、`src/grain_domain.f90`、`src/grain_walls.f90`、`src/grain_contacts.f90`、`docs/numerics.md` |
-| 3 法線接触・付着 | `src/grain_contact_force.f90`（`contact_coefficients`、`evaluate_contact`）、`src/grain_adhesion.f90`、`docs/numerics.md` |
-| 4 接線接触 | `src/grain_contact_force.f90`、`src/grain_vectors.f90`、`src/grain_microslip.f90`、`docs/numerics.md` |
-| 5 転がり抵抗 | `src/grain_contact_force.f90`（`evaluate_contact` の後半）、`docs/numerics.md` |
+| 2 状態量・接触の幾何 | `src/grain_particles.f90`、`src/grain_domain.f90`、`src/grain_walls.f90`、`src/grain_contacts.f90`、`docs/reference/models.md` |
+| 3 法線接触・付着 | `src/grain_contact_force.f90`（`contact_coefficients`、`evaluate_contact`）、`src/grain_adhesion.f90`、`docs/reference/models.md` |
+| 4 接線接触 | `src/grain_contact_force.f90`、`src/grain_vectors.f90`、`src/grain_microslip.f90`、`docs/reference/models.md` |
+| 5 転がり抵抗 | `src/grain_contact_force.f90`（`evaluate_contact` の後半）、`docs/reference/models.md` |
 | 6 接点の探索・履歴 | `src/grain_cells.f90`、`src/grain_contacts.f90`、`src/grain_domain.f90`（`minimum_image`、`wrap_particles`） |
-| 7 時間積分・姿勢・振動 | `src/grain_integrator.f90`、`src/grain_orientation.f90`、`src/grain_vibration.f90`、`docs/numerics.md`、`docs/orientation.md`、`docs/vibration.md` |
-| 8 堆積・静止判定・再開 | `src/grain_deposition.f90`、`app/grain.f90`、`src/grain_checkpoint.f90`、`python/grain_dem/analysis.py`、`docs/deposition.md`、`docs/radius-distributions.md` |
-| 9 BEACH への受け渡し | `python/grain_dem/export.py`、`python/grain_dem/analysis.py`（`overlap_metrics`、`vertical_exposure`）、`docs/beach-export.md` |
-| 10 検証 | `docs/validation.md`、`docs/validation-stage1.md`、`docs/validation-stage4.md`、`docs/validation-radius-distributions.md`、`docs/orientation.md`、`docs/vibration.md`、`validation/stage4/` |
-| 11 適用限界 | `PLAN.md`、`docs/numerics.md` の「移植時の変更と範囲」、`NOTICE` |
+| 7 時間積分・姿勢・振動 | `src/grain_integrator.f90`、`src/grain_orientation.f90`、`src/grain_vibration.f90`、`docs/reference/models.md`、`docs/guide/vibration.md` |
+| 8 堆積・静止判定・再開 | `src/grain_deposition.f90`、`app/grain.f90`、`src/grain_checkpoint.f90`、`python/grain_dem/analysis.py`、`docs/guide/packing.md`、`docs/guide/radius-distributions.md` |
+| 9 BEACH への受け渡し | `python/grain_dem/export.py`、`python/grain_dem/analysis.py`（`overlap_metrics`、`vertical_exposure`）、`docs/guide/beach-export.md` |
+| 10 検証 | `docs/validation.md`、`docs/records/`、`validation/stage4/` |
+| 11 適用限界 | `docs/design.md`、`docs/reference/models.md` の「実装していないもの」「移植元との違い」、`NOTICE` |
 
 ## PDF の作成
 
@@ -109,14 +109,14 @@ tssrun -p <queue> -t 0:15:00 --rsc p=1:t=1:c=1 \
 `3b1b6ae3bbf7c27b70a529097904368e21be2ec0` で、未 commit の箱・床の振動（`src/grain_vibration.f90`、
 `docs/vibration.md`）を含みます。
 第 10 章の数値は `docs/validation*.md`、`docs/orientation.md`、`docs/vibration.md` の検証記録から引用しており、
-この原稿のために新しく計算した値はありません。第 7 章の時間刻みの見積もり（食い込み 約 7 nm、固有時間 約 3 µs）は、
+この原稿のために新しく計算した値はありません（これらの文書は 2026-11-16 に再構成し、現在は `docs/validation.md` と `docs/records/` にあります）。第 7 章の時間刻みの見積もり（食い込み 約 7 nm、固有時間 約 3 µs）は、
 本文に示した式と 80 球の例の入力から手計算した目安です。
 
 次の項目は、実装にはあっても本文に含めていません。
 
 - 静止の判定で回転の運動エネルギーを除く選択肢（`deposition.kinetic_scope`）。作成時点で文書化されていないため。
 - 30 球・3 seed の振動の比較（`validation/vibration30/`）。結果が確定していないため。
-- 入出力の形式、CSV・snapshot・checkpoint のレイアウト。`docs/inputs.md` を参照してください。
+- 入出力の形式、CSV・snapshot・checkpoint のレイアウト。`docs/reference/input.md` と `docs/reference/output.md` を参照してください。
 
 実装を変更したときは、上の表の対応する章を確認してください。
 

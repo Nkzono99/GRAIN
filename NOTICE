@@ -15,16 +15,16 @@ linearization, restitution damping and Coulomb limiting from actf_sub into
 src/grain_contact_force.f90, with the upstream notice in that file.
 Upstream revision: edbcad278d2593354ed45b390ce7808231b01697.
 The 3D history, nonlinear Hertz contact, periodic cells and common-contact
-torques are new implementations. Differences are recorded in docs/numerics.md.
+torques are new implementations. Differences are recorded in docs/reference/models.md.
 
 The EPSD rolling, constant pull-off and JKR adhesion, and tangential
 elastic-foundation (MDR) models are new implementations of the published
-equations cited in docs/numerics.md. No LAMMPS or LIGGGHTS source code is
+equations cited in docs/reference/models.md. No LAMMPS or LIGGGHTS source code is
 incorporated. LAMMPS is an optional, separately installed validation tool.
 Deposition, checkpointing, Python analysis and BEACH export are new code.
 
 No code is taken from the unlicensed CS12-Laboratory/PEM repository.
-Contact with the original author/laboratory described in PLAN.md remains
+Contact with the original author/laboratory described in docs/design.md remains
 pending; this notice does not imply that such contact has occurred.
 
 toml-f v0.5.1 is an external fpm dependency, licensed under Apache-2.0 OR MIT.
