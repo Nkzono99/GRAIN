@@ -20,7 +20,7 @@
 
 | 文書 | 内容 |
 |---|---|
-| [入力ファイル](reference/input.md) | TOML の全キー、既定値、検査の規則 |
+| [入力パラメータ一覧](reference/input.md) | TOML の全キー、型、単位、既定値、指定条件 |
 | [出力ファイル](reference/output.md) | CSV・JSON の列、snapshot と checkpoint の形式、再開の規則 |
 | [物理モデルと数値法](reference/models.md) | 接触力、付着、転がり、履歴、時間積分、姿勢、振動の式 |
 | [検証](validation.md) | 各モデルを何と比べ、どこまで一致したか |

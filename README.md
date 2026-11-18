@@ -42,6 +42,7 @@ source から開発する場合は [はじめての計算](docs/getting-started.
 ## 使い方
 
 入力はすべて 1 つの TOML ファイルに書きます（SI 単位）。以下は venv を有効にした状態の例です。
+全キーの型・単位・既定値・指定条件は [入力パラメータ一覧](docs/reference/input.md) にあります。
 BEACH のテンプレートなどの例題は source の `examples/` にあります。
 
 ```bash
@@ -64,7 +65,7 @@ KUDPC ではビルドと計算を計算ノードで行います。
 | インストールして例題を動かす | [はじめての計算](docs/getting-started.md) |
 | 堆積配置を作る | [堆積配置を作る](docs/guide/packing.md)、[半径分布](docs/guide/radius-distributions.md)、[箱・床の振動](docs/guide/vibration.md) |
 | 結果を調べる・渡す | [解析と可視化](docs/guide/analysis.md)、[BEACH への受け渡し](docs/guide/beach-export.md)、[runops で運用する](docs/guide/runops.md) |
-| 仕様を引く | [入力ファイル](docs/reference/input.md)、[出力ファイル](docs/reference/output.md)、[物理モデルと数値法](docs/reference/models.md) |
+| 仕様を引く | [入力パラメータ一覧](docs/reference/input.md)、[出力ファイル](docs/reference/output.md)、[物理モデルと数値法](docs/reference/models.md) |
 | 検証を確かめる | [検証](docs/validation.md)、[検証記録](docs/records/README.md) |
 | 開発する | [開発ガイド](docs/development.md)、[環境別ビルド](env/README.md)、[設計と開発の経緯](docs/design.md) |
 
