@@ -11,8 +11,19 @@
 - **出力:** 粒子・接点の CSV、静止判定の要約、途中の snapshot、再開用の checkpoint。粒子の姿勢も記録します
 - **後処理:** 充填率と配位数の高さ分布、3D 図と動画、BEACH の球・床メッシュへの変換、runops での運用
 
-粒子は解析的な真球で、計算は直列です。80 球の月面条件の配置を作って BEACH の case に変換するところまで検証しています
+標準の粒子は解析的な真球で、計算は直列です。実験的に、[実測OBJ形状を球集合で近似する非球形剛体](docs/guide/rigid-clumps.md)の接触・回転にも対応します。
+複数形状を同じ計算に混ぜ、実測形状のMP4とボクセル占有率を出力できます。
+80 球の月面条件の配置を作って BEACH の case に変換するところまで検証しています
 （[検証](docs/validation.md)）。
+
+## 堆積シミュレーション
+
+![月重力下での堆積。左は真球、右はApollo 11の実測粒子。](docs/assets/deposition-comparison.gif)
+
+月重力 1.62 m/s²、等価直径 70 µm、付着なしで、24粒ずつを同じ投入間隔で降らせた例です。
+右はmicro-CT由来の外形を描画し、接触は各粒子を構成する球集合で計算しています。
+表示は床付近の拡大です。真球の計算は 0.240 秒でステップ上限に達し、実測形状の計算は
+0.214 秒で静止判定を満たしました。
 
 ## インストール
 
@@ -64,4 +75,23 @@ KUDPC ではビルドと計算を計算ノードで行います。
 GRAIN 独自のコードは [MPL-2.0](LICENSE) です。接触力のファイル `src/grain_contact_force.f90` は、
 高橋さんの 2 次元 DEM（`src/dem_valid.f90`）からの移植で、
 MIT と元の著作権表示（[LICENSES/MIT-Takahashi.txt](LICENSES/MIT-Takahashi.txt)）を保っています。
-配布のライセンス表記は `MPL-2.0 AND MIT` です。出典と依存ライブラリは [NOTICE](NOTICE) を参照してください。
+Apolloの実測形状にはNISTのデータ利用条件を適用します。
+配布全体の表記は `MPL-2.0 AND MIT AND LicenseRef-NIST-Data` です。
+出典と依存ライブラリは [NOTICE](NOTICE) を参照してください。
+
+## 再利用できるレゴリスモデル
+
+Apollo 11の実測24形状（compact・elongated・flat各8種）を、元STL・OBJ・接触用clump・
+出典・利用条件とともにpipパッケージにも同梱しています。
+Gitのチェックアウトには、151形状の[拡張ライブラリ](data/apollo-10084/README.txt)もあります。
+各モデルの `particle.clump` を入力TOMLの `shape_file` または `shape_files` に指定できます。
+
+```bash
+grain models list
+grain models export all --output work/apollo-models
+grain models convert work/apollo-models/compact-01/original.stl.gz \
+  --units um --spheres 64 --output work/refitted-grain
+```
+
+変換には `pip install 'grain-dem[shapes]'` が必要です。
+使い方・座標系・近似の限界は[レゴリスモデル集](docs/guide/regolith-library.md)を参照してください。

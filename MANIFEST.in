@@ -4,3 +4,6 @@ recursive-include env *.env *.md
 recursive-include src *.f90
 recursive-include app *.f90
 recursive-include examples *.toml
+recursive-include python/grain_dem/data/regolith *
+include tools/convert_regolith.py tools/rebuild_regolith_library.py
+include tools/vendor_regolith_library.py

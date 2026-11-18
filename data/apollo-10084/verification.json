@@ -1,0 +1,17 @@
+{
+  "converted_total": 151,
+  "newly_converted": 127,
+  "converted_by_group": {
+    "compact": 66,
+    "elongated": 42,
+    "flat": 43
+  },
+  "excluded": {
+    "STL must be a closed, connected, consistently wound finite volume mesh": 56
+  },
+  "max_bounding_radius": 2.951834700937895,
+  "proxy_voxel_coverage_range": [
+    0.17362477147022748,
+    0.7466846788786159
+  ]
+}

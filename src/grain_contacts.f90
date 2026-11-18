@@ -44,7 +44,8 @@ contains
     type(contacts_t) :: old
     type(contact_t) :: entry
     real(dp) :: separation(3), distance, radius_sum, gap, radius, search_gap, adhesion_work
-    integer :: i, j, cell, nneighbors, neighbors(27), n, capacity
+    integer :: i, j, cell, nneighbors, neighbors(27), n, capacity, shift(3)
+    integer(i64) :: key(3)
 
     adhesion_work = 0.0_dp
     if (present(work)) adhesion_work = work
@@ -66,12 +67,38 @@ contains
         j = cells%head(neighbors(cell))
         do while (j > 0)
           if (j > i) then
-            entry = contact_t()
-            call minimum_image(particles, domain, i, j, separation, entry%shift, entry%key)
+            if (allocated(particles%owner)) then
+              if (particles%owner(i) == particles%owner(j)) then
+                j = cells%next(j)
+                cycle
+              end if
+              if (allocated(particles%owner_neighbors)) then
+                if (.not. particles%owner_neighbors(particles%owner(i),particles%owner(j))) then
+                  j = cells%next(j)
+                  cycle
+                end if
+              end if
+            end if
+            call minimum_image(particles, domain, i, j, separation, shift, key)
             radius_sum = particles%radius(i) + particles%radius(j)
+            ! Reject non-adhesive distant pairs before constructing the large
+            ! history object. Clumps generate many such candidate bead pairs.
+            if (adhesion_work<=0) then
+              if (any(abs(separation)>=radius_sum)) then
+                j=cells%next(j)
+                cycle
+              end if
+              if (sum(separation**2)>=radius_sum**2) then
+                j=cells%next(j)
+                cycle
+              end if
+            end if
             distance = norm(separation)
+            entry = contact_t()
             entry%i = i
             entry%j = j
+            entry%shift=shift
+            entry%key=key
             gap = 0.0_dp
             if (adhesion_work > 0 .and. old_index(old, entry) > 0) then
               radius = particles%radius(i)*particles%radius(j)/radius_sum

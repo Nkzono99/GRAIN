@@ -1,0 +1,90 @@
+{
+  "dataset_doi": "10.18434/mds2-3043",
+  "member": "10084-microCT/10084-I--11-04-2015-C-0.7-nonSH-part-00140_surf.stl.gz",
+  "group": "compact",
+  "table_diameter_um": 23.368124584641674,
+  "table_L_um": 34.89096617,
+  "table_W_um": 28.73202393,
+  "table_T_um": 23.59266615,
+  "L_over_W": 1.214358106306923,
+  "W_over_T": 1.2178370917184365,
+  "original_sha256": "65839c736ebe04a605f09b2ee4cc05fd0bc87569f2f999ab3052c658ab8e75ca",
+  "original_units": "micrometre",
+  "original_filename": "original.stl",
+  "reversed_triangle_winding": true,
+  "source_equivalent_radius_m": 1.1684062276604275e-05,
+  "principal_axes_columns": [
+    [
+      0.3926123238540227,
+      0.3810607634170962,
+      0.8370473449823037
+    ],
+    [
+      0.5331031781422239,
+      0.6473416716990096,
+      -0.5447474291234352
+    ],
+    [
+      -0.7494374988033389,
+      0.6601071539272333,
+      0.0510096140103398
+    ]
+  ],
+  "origin_shift_m": [
+    0.0001570923047474539,
+    0.00027312711295439845,
+    0.0001852661487639708
+  ],
+  "normalized_volume": 4.188790204786378,
+  "normalized_principal_inertia": [
+    1.4588139018893667,
+    2.406714421383135,
+    2.484985554350038
+  ],
+  "bound": 1.6109452210998738,
+  "mesh_faces": 15402,
+  "fitting": {
+    "voxel_pitch_equivalent_radii": 0.02860799824134915,
+    "voxel_resolution": 100,
+    "interior_voxel_coverage": 0.4952777020036955,
+    "spheres": 24,
+    "mass_model": "original CT mesh volume and principal inertia, not sum of overlapping spheres"
+  },
+  "modification_date": "2026-11-18",
+  "modifications": [
+    "STL to OBJ; reverse triangle winding when recorded",
+    "Translate to mass centre and rotate to right-handed principal axes",
+    "Normalize to equivalent-volume radius 1",
+    "Simplify display mesh; voxelize occupancy; fit overlapping contact spheres"
+  ],
+  "converter": {
+    "name": "grain_dem.shape_conversion.convert_stl",
+    "format_version": 1,
+    "numpy": "2.5.5",
+    "trimesh": "5.2.1",
+    "scipy": "1.18.1",
+    "display_faces_requested": 400,
+    "occupancy_resolution": 100,
+    "fit_seed": 42
+  },
+  "conversion_history": [
+    {}
+  ],
+  "license": "LicenseRef-NIST-Data",
+  "sample": "Apollo 11 10084",
+  "archive_url": "https://data.nist.gov/od/ds/ark:/88434/mds2-3043/10084-14163-files/10084-microCT.zip",
+  "attribution": "National Institute of Standards and Technology (NIST)",
+  "license_url": "https://www.nist.gov/open/license",
+  "modified_by": "GRAIN contributors",
+  "use_notes": "Measured surface geometry; coarse contact proxy. Neither the proxy nor the occupancy grid is an exact representation of the CT surface.",
+  "files_sha256": {
+    "CITATION.txt": "0a100da9bca48ab298a93b8ad9a853cd4595a82cd66f3d9300486180b716b8ad",
+    "LICENSE.txt": "42a69b8149ec0f7c80aab0dcff01624317dc64f894598d3084d65482518cfe48",
+    "occupancy.npz": "38309fc3cb428b83314956a8769d24b16ab3f87275db35d645a93e23acb822d1",
+    "original.stl.gz": "13fb564838c76889eb5778f7d5b94e253975ccbfbda85fabd36a8b7c538d523d",
+    "particle.clump": "68d3a81e73d891ef6677de4778b74033ad9c68a96a263c6a691779b0bfde84da",
+    "particle_display.obj": "44ef31abd28cf37f3ec731ac04ff2f35dc7bf65b4dfcb36c32335c515327fb50",
+    "particle_si.obj": "e51d4739a4218dc6d2a134d23792c8b9e689c1839c95ea5cca1f17249e8c99b1",
+    "particle_unit.obj": "90d063298d78009413bceb6d0aa762ec4847f58ecd54c0fb4ee64bf3a0dae0e7"
+  }
+}

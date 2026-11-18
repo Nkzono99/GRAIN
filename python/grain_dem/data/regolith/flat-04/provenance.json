@@ -1,0 +1,74 @@
+{
+  "dataset_doi": "10.18434/mds2-3043",
+  "member": "10084-microCT/10084-IV-10-28-2015-D-0.7-nonSH-part-00713_surf.stl.gz",
+  "original_sha256": "7f9137730196d19d8f9fa31cffab2a3d9607fce3170355d039189b8c49f033be",
+  "original_units": "micrometre",
+  "reversed_triangle_winding": true,
+  "source_equivalent_radius_m": 2.2321277835808378e-05,
+  "principal_axes_columns": [
+    [
+      0.8719469516434366,
+      -0.1206486586543831,
+      0.47450228101097325
+    ],
+    [
+      0.47339733347125856,
+      0.4550232942105657,
+      -0.7542206350850306
+    ],
+    [
+      -0.12491388306357469,
+      0.8822684981855938,
+      0.45387092760752634
+    ]
+  ],
+  "origin_shift_m": [
+    9.2233453300925e-05,
+    0.00031774574541920897,
+    0.00018098812958874982
+  ],
+  "normalized_volume": 4.1887902047863825,
+  "normalized_principal_inertia": [
+    1.7112808835797988,
+    2.121830651685069,
+    2.9823035857904516
+  ],
+  "bound": 1.5901035058287611,
+  "mesh_faces": 61884,
+  "fitting": {
+    "voxel_pitch_equivalent_radii": 0.02880951987200428,
+    "voxel_resolution": 100,
+    "interior_voxel_coverage": 0.42516765573992765,
+    "spheres": 24,
+    "mass_model": "original CT mesh volume and principal inertia, not sum of overlapping spheres"
+  },
+  "group": "flat",
+  "table_diameter_um": 44.642555666500265,
+  "table_L_um": 64.67431598,
+  "table_W_um": 61.49277984,
+  "table_T_um": 36.14058001,
+  "L_over_W": 1.0517383690943578,
+  "W_over_T": 1.7014884604227467,
+  "sample": "Apollo 11 10084",
+  "archive_url": "https://data.nist.gov/od/ds/ark:/88434/mds2-3043/10084-14163-files/10084-microCT.zip",
+  "attribution": "National Institute of Standards and Technology (NIST)",
+  "license": "LicenseRef-NIST-Data",
+  "license_url": "https://www.nist.gov/open/license",
+  "modified_by": "GRAIN contributors",
+  "modification_date": "2026-11-18",
+  "modifications": [
+    "STL to OBJ; reverse triangle winding when recorded",
+    "Translate to mass centre and rotate to right-handed principal axes",
+    "Normalize to equivalent-volume radius 1",
+    "Simplify display mesh; voxelize occupancy; fit overlapping contact spheres"
+  ],
+  "use_notes": "Measured surface geometry; coarse contact proxy. Neither the proxy nor the occupancy grid is an exact representation of the CT surface.",
+  "original_storage": "gzip; original_sha256 hashes the decompressed STL bytes",
+  "files_sha256": {
+    "occupancy.npz": "1f67f5572fb96595d6c9c40c7c6dcb9a4b854f172363d6569b34dba55d8f257d",
+    "original.stl.gz": "d1b3e43dd40b0bd62be6b270b8eb152773b92d5fbec067e5f0197f12c436eae7",
+    "particle.clump": "496aecf90b668be5e6feebac4fb2026b9a818fd979f84532b65ee0fba59b0bfd",
+    "particle_display.obj": "b625a27c3ca4ff7577157079484d0cc39adb419bc858e26c952cce91c148a6c0",
+    "particle_unit.obj": "4d3354a23c1654ddeadf35cd6ba18c2af9dbaddfccf0e6f22a8a8fa9a48c500a"
+  }
+}

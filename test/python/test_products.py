@@ -21,6 +21,12 @@ def packing(x, radii):
 
 
 class Products(unittest.TestCase):
+    def test_clump_config_cannot_silently_export_spheres(self):
+        p = packing([[2, 2, 1]], [1])
+        for shapes in ({"shape_file": "particle.clump"}, {"shape_files": ["a.clump", "b.clump"]}):
+            with self.assertRaisesRegex(ValueError, "shape-aware"):
+                export_beach(p, {"particles": shapes})
+
     def test_exact_sphere_slice_volumes(self):
         p = packing([[2, 2, 1]], [1])
         profile = height_profile(p, [4, 4, 0], [0, 1, 2])

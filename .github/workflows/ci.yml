@@ -38,6 +38,8 @@ jobs:
           python -m pip install -e '.[runops]'
           fpm install --compiler gfortran --profile ${{ matrix.profile }} --prefix build/python-tests
           export GRAIN_TEST_EXECUTABLE="$PWD/build/python-tests/bin/grain-sim"
+          python tools/check_clumps.py "$GRAIN_TEST_EXECUTABLE"
+          python tools/check_mixed_clumps.py "$GRAIN_TEST_EXECUTABLE"
           python -m unittest discover -s test/python -v
           python tools/check_runops.py build/runops-integration "$GRAIN_TEST_EXECUTABLE"
       - name: Source, wheel, editable and Git installation contracts
@@ -45,6 +47,8 @@ jobs:
         env:
           INSTALL_PROFILE: generic
         run: |
+          python -m pip install '.[shapes]'
+          python -m unittest discover -s test/python -p test_regolith.py -v
           python -m pip install build
           python -m build --outdir build/package-dist
           python tools/check_packaging.py build/package-dist

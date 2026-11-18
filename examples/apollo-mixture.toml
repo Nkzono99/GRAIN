@@ -1,0 +1,70 @@
+# Export the offline library into models/: grain models export all --output models
+# SI; 24 measured shapes, equivalent-volume diameter 70 um, random orientations.
+[run]
+dt = 1e-6
+steps = 300000
+[domain]
+gravity = [0.0, 0.0, -1.62]
+lengths = [2.8e-4, 2.8e-4, 0.0]
+periodic_axes = ["x", "y"]
+floor_offset = 0.0
+[particles]
+shape_files = [
+  "models/compact-01/particle.clump",
+  "models/compact-02/particle.clump",
+  "models/compact-03/particle.clump",
+  "models/compact-04/particle.clump",
+  "models/compact-05/particle.clump",
+  "models/compact-06/particle.clump",
+  "models/compact-07/particle.clump",
+  "models/compact-08/particle.clump",
+  "models/elongated-01/particle.clump",
+  "models/elongated-02/particle.clump",
+  "models/elongated-03/particle.clump",
+  "models/elongated-04/particle.clump",
+  "models/elongated-05/particle.clump",
+  "models/elongated-06/particle.clump",
+  "models/elongated-07/particle.clump",
+  "models/elongated-08/particle.clump",
+  "models/flat-01/particle.clump",
+  "models/flat-02/particle.clump",
+  "models/flat-03/particle.clump",
+  "models/flat-04/particle.clump",
+  "models/flat-05/particle.clump",
+  "models/flat-06/particle.clump",
+  "models/flat-07/particle.clump",
+  "models/flat-08/particle.clump"
+]
+count = 24
+radius = 3.5e-5
+density = 3000.0
+[material]
+young_modulus = 1e7
+poisson_ratio = 0.25
+[contact]
+normal = "hertz"
+tangential = "mindlin"
+restitution = 0.5
+friction = 0.5
+[rolling]
+model = "none"
+[adhesion]
+model = "none"
+[deposition]
+mode = "rain"
+seed = 42
+interval = 0.003
+height = 5e-5
+kinetic_scope = "total"
+kinetic_tolerance = 1e-19
+force_tolerance = 0.01
+overlap_tolerance = 0.01
+check_interval = 1000
+quiet_checks = 10
+[output]
+particles_file = "particles.csv"
+contacts_file = "contacts.csv"
+summary_file = "summary.json"
+diagnostics_file = "diagnostics.csv"
+snapshot_prefix = "snapshot-"
+snapshot_interval = 5000

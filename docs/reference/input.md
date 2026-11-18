@@ -60,6 +60,13 @@ GRAIN は 1 回の計算につき 1 つの TOML ファイルを読みます。�
 
 ## [particles]
 
+実験的な非球形剛体は `shape_file = "particle.clump"` で指定します。
+複数形状は `shape_files = ["a.clump", "b.clump"]` と
+粒子ごとの1始まりの `shape_ids = [1, 2, ...]` を使います。
+`shape_ids` を省略すると形状を順に繰り返します。
+パスはTOMLからの相対位置です。形状・質量・未対応機能については
+[非球形剛体](../guide/rigid-clumps.md)を参照してください。
+
 粒子の与え方は 2 通りです。
 
 - **明示配置:** `positions` などで全粒子を並べます。自由落下や衝突の試験に使います。

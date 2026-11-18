@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Native clump integration checks; run on a compute node."""
+import csv
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+
+EXE = Path(sys.argv.pop(1)).resolve()
+
+
+class Clumps(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+
+    def run_case(self, name, shape, extra="", positions="[[0.0,0.0,1.0]]", steps=100, dt=1e-5,
+                 material="", omega="[[0.0,0.0,0.0]]", gravity="[0.0,0.0,-1.62]", success=True):
+        directory = self.root / name
+        directory.mkdir()
+        if shape is not None:
+            (directory / "shape.clump").write_text(shape)
+        config = f'''[run]
+dt={dt}
+steps={steps}
+[particles]
+radius=1.0
+density=1.0
+positions={positions}
+angular_velocities={omega}
+''' + ('shape_file="shape.clump"\n' if shape is not None else '') + f'''
+[domain]
+gravity={gravity}
+{extra}
+[output]
+particles_file="particles.csv"
+summary_file="summary.json"
+{material}
+'''
+        (directory / "grain.toml").write_text(config)
+        result = subprocess.run([EXE, directory / "grain.toml"], capture_output=True, text=True)
+        if not success:
+            self.assertNotEqual(result.returncode, 0)
+            return result.stderr
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with (directory / "particles.csv").open() as stream:
+            return {k: float(v) for k, v in next(csv.DictReader(stream)).items()}
+
+    def test_one_member_matches_sphere_contact(self):
+        shape = f"GRAINCLUMP1\n1\n{4*np.pi/3} {8*np.pi/15} {8*np.pi/15} {8*np.pi/15} 1\n0 0 0 1\n"
+        options = dict(extra="floor_offset=0.0", positions="[[0.0,0.0,0.999]]", material='''[material]
+young_modulus=100000.0
+poisson_ratio=0.25
+[contact]
+normal="hertz"
+restitution=0.5
+friction=0.5
+''')
+        a = self.run_case("sphere", None, **options)
+        b = self.run_case("clump", shape, **options)
+        for key in a:
+            self.assertAlmostEqual(a[key], b[key], delta=1e-11, msg=key)
+
+    def test_asymmetric_freefall_and_angular_momentum(self):
+        shape = "GRAINCLUMP1\n2\n1 1 1.5 2 1\n-0.5 0 0 0.5\n0.5 0 0 0.5\n"
+        result = self.run_case("free", shape, omega="[[0.3,0.4666666666666667,0.5]]", steps=1000, dt=0.001)
+        self.assertAlmostEqual(result["z"], 1-1.62/2, delta=1e-12)
+        self.assertAlmostEqual(result["vz"], -1.62, delta=1e-12)
+        w,x,y,z = [result[k] for k in ("qw","qx","qy","qz")]
+        rot=np.array([[1-2*(y*y+z*z),2*(x*y-w*z),2*(x*z+w*y)],
+                      [2*(x*y+w*z),1-2*(x*x+z*z),2*(y*z-w*x)],
+                      [2*(x*z-w*y),2*(y*z+w*x),1-2*(x*x+y*y)]])
+        omega=np.array([result[k] for k in ("wx","wy","wz")])
+        np.testing.assert_allclose(rot @ (np.array([1,1.5,2])*(rot.T@omega)), [0.3,0.7,1], atol=1e-12)
+
+    def test_offset_normal_contact_generates_body_torque(self):
+        # One lower member on the +x side provides a positive normal force:
+        # lever x force must turn the body about -y.
+        shape = "GRAINCLUMP1\n2\n1 0.2 0.5 0.5 1\n0.5 0 -0.3 0.25\n-0.5 0 0.3 0.25\n"
+        result = self.run_case("lever", shape, extra="floor_offset=0.0", positions="[[0.0,0.0,0.54]]",
+                               gravity="[0.0,0.0,0.0]", steps=1, dt=1e-5, material='''[material]
+young_modulus=10000.0
+[contact]
+normal="hertz"
+restitution=1.0
+friction=0.0
+''')
+        self.assertGreater(result["vz"], 0)
+        self.assertLess(result["wy"], 0)
+        self.assertAlmostEqual(result["wx"], 0)
+        self.assertAlmostEqual(result["wz"], 0)
+
+    def test_unsupported_checkpoint_and_invalid_shape_fail(self):
+        shape = "GRAINCLUMP1\n1\n1 0.4 0.4 0.4 1\n0 0 0 1\n"
+        message = self.run_case("restart", shape, material='[checkpoint]\nfile="checkpoint.bin"', success=False)
+        self.assertIn("do not yet support checkpoints", message)
+        message = self.run_case("bad", shape.replace("0.4 0.4 0.4", "-1 0.4 0.4"), success=False)
+        self.assertIn("positive", message)
+
+    def test_pair_collision_conserves_total_momentum_and_torque(self):
+        shape = "GRAINCLUMP1\n2\n1 0.2 0.5 0.5 1\n0.5 0 -0.3 0.25\n-0.5 0 0.3 0.25\n"
+        self.run_case("pair", shape, positions="[[0.0,0.0,0.0],[1.4,0.1,-0.6]]",
+                      omega="[[0.0,0.0,0.0],[0.0,0.0,0.0]]", gravity="[0.0,0.0,0.0]",
+                      steps=200, dt=1e-5, material='''[material]
+young_modulus=10000.0
+[contact]
+normal="hertz"
+restitution=0.5
+friction=0.5
+''')
+        linear = np.zeros(3)
+        angular = np.zeros(3)
+        with (self.root / 'pair' / 'particles.csv').open() as stream:
+            for row in csv.DictReader(stream):
+                values = {k: float(v) for k,v in row.items()}
+                x = np.array([values[k] for k in ('x','y','z')])
+                v = np.array([values[k] for k in ('vx','vy','vz')])
+                omega = np.array([values[k] for k in ('wx','wy','wz')])
+                w,a,b,c = [values[k] for k in ('qw','qx','qy','qz')]
+                rot = np.array([[1-2*(b*b+c*c),2*(a*b-w*c),2*(a*c+w*b)],
+                                [2*(a*b+w*c),1-2*(a*a+c*c),2*(b*c-w*a)],
+                                [2*(a*c-w*b),2*(b*c+w*a),1-2*(a*a+b*b)]])
+                linear += v
+                angular += np.cross(x,v) + rot @ (np.array([.2,.5,.5])*(rot.T@omega))
+        np.testing.assert_allclose(linear, 0, atol=1e-12)
+        np.testing.assert_allclose(angular, 0, atol=1e-10)
+
+
+if __name__ == "__main__":
+    unittest.main()

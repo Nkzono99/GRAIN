@@ -13,6 +13,7 @@ program grain
   use grain_deposition, only: deposition_state_t, initialize_deposition, insert_rain, measure_state
   use grain_io, only: write_particles_csv, write_contacts_csv, write_summary
   use grain_checkpoint, only: read_checkpoint, write_checkpoint, write_snapshot
+  use grain_clump_simulator, only: run_clumps
   implicit none
   type(config_t) :: config
   type(particles_t) :: particles
@@ -44,6 +45,11 @@ program grain
 
   call read_config(filename, config, error)
   if (allocated(error)) call fail(error)
+  if (len(config%shape_file) > 0 .or. size(config%shape_files)>0) then
+    call run_clumps(config,error)
+    if (allocated(error)) call fail(error)
+    stop
+  end if
   generated = config%deposition%mode /= 'explicit'
   if (generated) then
     call initialize_deposition(config%deposition,config%domain,config%radius,config%density,particles,deposition)

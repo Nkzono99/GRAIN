@@ -9,6 +9,8 @@
 | [はじめての計算](getting-started.md) | インストール、例題、コマンドの一覧、旧名 PEM3D からの移行 |
 | [堆積配置を作る](guide/packing.md) | 生成手順と接触モデルの選び方、時間刻み、静止判定、再開 |
 | [半径分布](guide/radius-distributions.md) | 6 種類の分布、上下限の扱い、測定ヒストグラム |
+| [非球形剛体](guide/rigid-clumps.md) | Apollo CT形状のOBJ変換、球集合による接触と回転、降下アニメーション |
+| [レゴリスモデル集](guide/regolith-library.md) | 同梱24形状の取り出し、STL再変換、座標系とデータ利用条件 |
 | [箱・床の振動](guide/vibration.md) | 振動の設定、無振動の対照、座標系 |
 | [解析と可視化](guide/analysis.md) | 充填率と配位数、Python からの読み込み、図・動画・HTML |
 | [BEACH への受け渡し](guide/beach-export.md) | 重なりの処理、メッシュの分割、粒子 ID の対応 |

@@ -29,3 +29,13 @@ pending; this notice does not imply that such contact has occurred.
 
 toml-f v0.5.1 is an external fpm dependency, licensed under Apache-2.0 OR MIT.
 Its original notices remain with the dependency.
+
+The measured Apollo 11 regolith models in python/grain_dem/data/regolith/
+and data/apollo-10084/ are derived from NIST data, DOI
+10.18434/mds2-3043. They are distributed under the NIST data/works terms
+in LICENSES/LicenseRef-NIST-Data.txt, not under the source-code licenses.
+Each model retains source identity, original-data SHA-256, transformation
+parameters, and dated modification notices in provenance.json. The catalog
+includes the dataset citation and the full NIST notice. Exported copies
+must retain those notices. These are GRAIN-modified data, not NIST-endorsed
+simulation models. See docs/guide/regolith-library.md for units and limitations.

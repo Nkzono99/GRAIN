@@ -26,6 +26,9 @@ module grain_config
     real(dp), allocatable :: positions(:, :), velocities(:, :), angular_velocities(:, :)
     real(dp), allocatable :: orientations(:, :)
     real(dp), allocatable :: radii(:)
+    character(len=:), allocatable :: shape_file
+    character(len=1024), allocatable :: shape_files(:)
+    integer, allocatable :: shape_ids(:)
     character(len=:), allocatable :: particles_file
     character(len=:), allocatable :: contacts_file
     character(len=:), allocatable :: diagnostics_file, summary_file
@@ -43,7 +46,8 @@ contains
     type(toml_table), allocatable :: table
     type(toml_error), allocatable :: parse_error
     character(len=512) :: message
-    integer :: unit, stat, slash
+    integer :: unit, stat, slash, i
+    character(len=:), allocatable :: shape_path
 
     open(newunit=unit, file=filename, status='old', action='read', iostat=stat, iomsg=message)
     if (stat /= 0) then
@@ -73,6 +77,16 @@ contains
     call resolve_path(filename,config%checkpoint_file)
     call resolve_path(filename,config%restart_file)
     call resolve_path(filename,config%snapshot_prefix)
+    call resolve_path(filename,config%shape_file)
+    do i=1,size(config%shape_files)
+      shape_path=trim(config%shape_files(i))
+      call resolve_path(filename,shape_path)
+      if (len(shape_path)>1024) then
+        error="Resolved shape path exceeds 1024 characters."
+        return
+      end if
+      config%shape_files(i)=shape_path
+    end do
   end subroutine read_config
 
   ! In-memory form for tests and callers without a file; output paths stay relative.
@@ -152,7 +166,11 @@ contains
     if (allocated(error)) return
     call check_keys(section, [character(len=20) :: 'radius', 'density', 'positions', &
       'velocities', 'angular_velocities', 'radii', 'count', 'distribution', 'radius_min', 'radius_max', &
-      'log_sigma', 'radius_std', 'bounds_mode', 'radius_edges', 'radius_weights', 'orientations'], 'particles.', error)
+      'log_sigma', 'radius_std', 'bounds_mode', 'radius_edges', 'radius_weights', 'orientations', &
+      'shape_file', 'shape_files', 'shape_ids'], 'particles.', error)
+    config%shape_file = ''
+    call read_path(section,'shape_file',config%shape_file,error)
+    call read_shapes(section,config,error)
     call read_real(section, 'radius', 'particles.radius', config%radius, error)
     call read_real(section, 'density', 'particles.density', config%density, error)
     if (allocated(error)) return
@@ -1010,6 +1028,72 @@ contains
       end if
     end do
   end subroutine array_vector
+
+  subroutine read_shapes(table,config,error)
+    type(toml_table), intent(inout) :: table
+    type(config_t), intent(inout) :: config
+    character(len=:), allocatable, intent(inout) :: error
+    type(toml_array), pointer :: array
+    character(len=:), allocatable :: path
+    integer :: i,stat
+    if (allocated(error)) return
+    allocate(config%shape_files(0),config%shape_ids(0))
+    if (table%has_key('shape_files')) then
+      if (len(config%shape_file)>0) then
+        error='Use only one of particles.shape_file and shape_files.'
+        return
+      end if
+      call get_value(table,'shape_files',array,stat=stat)
+      if (stat/=0 .or. .not. associated(array)) then
+        error='particles.shape_files must be a nonempty string array.'
+        return
+      end if
+      if (toml_len(array)<1) then
+        error='particles.shape_files must be nonempty.'
+        return
+      end if
+      deallocate(config%shape_files)
+      allocate(config%shape_files(toml_len(array)))
+      do i=1,size(config%shape_files)
+        call get_value(array,i,path,stat=stat)
+        if (stat/=0) then
+          error='particles.shape_files entries must be strings.'
+          return
+        end if
+        if (len_trim(path)==0 .or. len(path)>1024) then
+          error='Shape paths must contain 1..1024 characters.'
+          return
+        end if
+        config%shape_files(i)=path
+      end do
+    end if
+    if (table%has_key('shape_ids')) then
+      if (len(config%shape_file)==0 .and. size(config%shape_files)==0) then
+        error='shape_ids require shape_file or shape_files.'
+        return
+      end if
+      call get_value(table,'shape_ids',array,stat=stat)
+      if (stat/=0 .or. .not. associated(array)) then
+        error='particles.shape_ids must be an integer array.'
+        return
+      end if
+      if (toml_len(array)==0) then
+        error='particles.shape_ids must not be empty.'
+        return
+      end if
+      deallocate(config%shape_ids)
+      allocate(config%shape_ids(toml_len(array)))
+      do i=1,size(config%shape_ids)
+        call get_value(array,i,config%shape_ids(i),stat=stat)
+        if (stat/=0) then
+          error='particles.shape_ids must contain integers.'
+          return
+        end if
+      end do
+      if (any(config%shape_ids<1) .or. any(config%shape_ids>max(1,size(config%shape_files)))) &
+        error='particles.shape_ids are outside the shape library.'
+    end if
+  end subroutine read_shapes
 
   subroutine read_matrix(table, key, matrix, error, components)
     type(toml_table), intent(inout) :: table

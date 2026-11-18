@@ -1,2 +1,5 @@
 # Keep captured diagnostics verbatim, including their formatting whitespace.
 validation/**/verification/*.log -whitespace
+# Treat generated CT surface meshes as data in diffs.
+python/grain_dem/data/regolith/**/*.obj -diff
+data/apollo-10084/**/*.obj -diff

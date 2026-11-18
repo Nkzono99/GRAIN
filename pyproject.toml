@@ -8,12 +8,13 @@ version = "0.2.0"
 description = "GRAIN: Granular Regolith Assembly and Interaction Numerics"
 requires-python = ">=3.11"
 dependencies = ["numpy>=1.24"]
-license = "MPL-2.0 AND MIT"
+license = "MPL-2.0 AND MIT AND LicenseRef-NIST-Data"
 license-files = ["LICENSE", "LICENSES/*.txt", "NOTICE"]
 
 [project.optional-dependencies]
 plot = ["matplotlib>=3.7"]
 visualization = ["matplotlib>=3.7", "plotly>=5", "imageio-ffmpeg>=0.4"]
+shapes = ["trimesh>=4.5", "scipy>=1.11", "remotezip>=0.12", "requests>=2.31", "fast-simplification>=0.1"]
 runops = ["runops>=2.8"]
 
 [project.scripts]
@@ -28,4 +29,4 @@ pem3d = "grain_dem.runops_adapter:Adapter"
 where = ["python"]
 
 [tool.setuptools.package-data]
-grain_dem = ["templates/*.toml", "agent_context/skills/*/SKILL.md", "agent_context/references/*.md"]
+grain_dem = ["templates/*.toml", "agent_context/skills/*/SKILL.md", "agent_context/references/*.md", "data/regolith/*.*", "data/regolith/*/*.*"]

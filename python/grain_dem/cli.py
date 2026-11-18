@@ -37,10 +37,12 @@ def _toml(path):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     # Preserve the convenient direct CONFIG.toml spelling through the Python CLI.
-    if argv and not argv[0].startswith("-") and argv[0] not in {"init", "run", "analyse", "export-beach"}:
+    if argv and not argv[0].startswith("-") and argv[0] not in {"init", "run", "analyse", "export-beach", "models"}:
         argv.insert(0, "run")
     parser = argparse.ArgumentParser(prog="grain")
     commands = parser.add_subparsers(dest="command", required=True)
+    from .regolith import add_parser, dispatch
+    add_parser(commands)
     init = commands.add_parser("init", help="write a complete 30-sphere parameter file")
     init.add_argument("config", type=Path)
     run = commands.add_parser("run", help="run the Fortran DEM executable")
@@ -66,6 +68,8 @@ def main(argv=None):
     export.add_argument("--headroom", type=float)
     args = parser.parse_args(argv)
     try:
+        if args.command == "models":
+            return dispatch(args)
         if args.command == "init":
             template = Path(__file__).parent / "templates" / "packing30.toml"
             args.config.parent.mkdir(parents=True, exist_ok=True)
@@ -78,6 +82,10 @@ def main(argv=None):
             return subprocess.call([executable, str(args.config)])
         packing = read_particles(args.particles)
         config = _toml(args.config)
+        if config.get("particles", {}).get("shape_file") or config.get("particles", {}).get("shape_files"):
+            raise ValueError("Rigid clump results require shape-aware processing; "
+                             "use tools/export_clump_scene.py for OBJ and animation. "
+                             "Sphere packing statistics and export-beach are not supported.")
         if args.command == "analyse":
             if args.bins < 1:
                 raise ValueError("bins must be positive")

@@ -1,0 +1,10 @@
+Source: National Institute of Standards and Technology (NIST).
+Citation supplied by the dataset's 3043_README.txt:
+Edward Garboczi (2023), 3D shape and size data for 10084 and 14163 lunar
+regolith particles, Version 1.0.0, National Institute of Standards and
+Technology, https://doi.org/10.18434/mds2-3043 (Accessed: 2026-11-18).
+
+Dataset README: https://data.nist.gov/od/ds/mds2-3043/3043_README.txt
+Terms: https://www.nist.gov/open/license (see LICENSE.txt).
+Source sample: Apollo 11 lunar regolith 10084 (micro-CT).
+GRAIN converted the data; see each provenance.json for date and changes.

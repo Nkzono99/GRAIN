@@ -1,0 +1,45 @@
+# Experimental rigid clumps; first generate particle.clump using tools/prepare_apollo_clump.py.
+# SI; equivalent-volume diameter 70 um. Same measured shape, random initial orientations.
+[run]
+dt = 1e-6
+steps = 300000
+[domain]
+gravity = [0.0, 0.0, -1.62]
+lengths = [2.4e-4, 2.4e-4, 0.0]
+periodic_axes = ["x", "y"]
+floor_offset = 0.0
+[particles]
+shape_file = "particle.clump"
+count = 30
+radius = 3.5e-5
+density = 3000.0
+[material]
+young_modulus = 1e7
+poisson_ratio = 0.25
+[contact]
+normal = "hertz"
+tangential = "mindlin"
+restitution = 0.5
+friction = 0.5
+[rolling]
+model = "none"
+[adhesion]
+model = "none"
+[deposition]
+mode = "rain"
+seed = 42
+interval = 0.003
+height = 5e-5
+kinetic_scope = "total"
+kinetic_tolerance = 1e-19
+force_tolerance = 0.01
+overlap_tolerance = 0.01
+check_interval = 1000
+quiet_checks = 10
+[output]
+particles_file = "particles.csv"
+contacts_file = "contacts.csv"
+summary_file = "summary.json"
+diagnostics_file = "diagnostics.csv"
+snapshot_prefix = "snapshot-"
+snapshot_interval = 5000

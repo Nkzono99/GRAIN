@@ -8,6 +8,12 @@ module grain_particles
   ! SI units; orientation is a scalar-first unit quaternion, body to world.
   type :: particles_t
     integer, allocatable :: id(:)
+    ! Optional rigid-body ownership for contact proxies. Members of one body
+    ! never collide; ordinary spheres leave this array unallocated.
+    integer, allocatable :: owner(:)
+    ! Optional conservative broad-phase mask indexed by owner, rebuilt as
+    ! bodies move. False entries must guarantee disjoint contact envelopes.
+    logical, allocatable :: owner_neighbors(:,:)
     integer(i64), allocatable :: image(:, :)
     real(dp), allocatable :: radius(:), mass(:), inertia(:)
     real(dp), allocatable :: position(:, :), velocity(:, :), omega(:, :)

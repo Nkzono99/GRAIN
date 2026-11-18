@@ -6,6 +6,7 @@ First run `INSTALL_PROFILE=generic python -m build --outdir build/package-dist`.
 Run on a compute node at KUDPC. Git snapshots are made only in a temporary directory.
 """
 import os
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -32,6 +33,15 @@ def main():
         assert "Tag: py3-none-" in metadata and "none-any" not in metadata, metadata
         binary, = [name for name in archive.namelist() if name.endswith(".data/scripts/grain-sim")]
         assert archive.getinfo(binary).external_attr >> 16 & 0o111
+        catalog = json.loads(archive.read("grain_dem/data/regolith/library.json"))
+        assert len(catalog) == 24
+        for entry in catalog:
+            for name in ("original.stl.gz", "particle_unit.obj", "particle_display.obj", "particle.clump", "occupancy.npz", "provenance.json"):
+                assert f"grain_dem/data/regolith/{entry['directory']}/{name}" in archive.namelist()
+        assert "grain_dem/data/regolith/LICENSE.txt" in archive.namelist()
+        package_metadata = archive.read(next(name for name in archive.namelist()
+                                            if name.endswith(".dist-info/METADATA"))).decode()
+        assert "License-Expression: MPL-2.0 AND MIT AND LicenseRef-NIST-Data" in package_metadata
 
     with tempfile.TemporaryDirectory(prefix="grain-package-check-") as directory:
         temporary = Path(directory)
@@ -62,6 +72,18 @@ def main():
             run(prefix / "bin/grain", case / "grain.toml", cwd=temporary)
             assert (case / "particles.csv").is_file()
             run(prefix / "bin/pem3d", "--help", cwd=temporary)
+            result = subprocess.check_output([prefix / "bin/grain", "models", "list", "--json"], cwd=temporary)
+            assert len(json.loads(result)) == 24
+            models = case / "models"
+            run(prefix / "bin/grain", "models", "export", "all", "--output", models, cwd=temporary)
+            assert (models / "flat-08/original.stl.gz").is_file()
+            assert (models / "LICENSE.txt").is_file()
+            mixture = case / "mixture.toml"
+            mixture.write_text((ROOT / "examples/apollo-mixture.toml").read_text()
+                               .replace("steps = 300000", "steps = 2"))
+            run(prefix / "bin/grain", mixture, cwd=temporary)
+            # The plain installation must not need trimesh to list/export data.
+            run(python, "-c", "import importlib.util; assert importlib.util.find_spec('trimesh') is None", cwd=temporary)
             print(f"PASS: {mode} installation", flush=True)
 
 

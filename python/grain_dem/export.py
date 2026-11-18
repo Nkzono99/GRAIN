@@ -50,6 +50,8 @@ def dumps_toml(data):
 
 def beach_geometry(packing, config, *, overlap="shrink", max_overlap=1e-3,
                    fine_subdivisions=3, coarse_subdivisions=2, floor_cells=20, headroom=None):
+    if config.get("particles", {}).get("shape_file") or config.get("particles", {}).get("shape_files"):
+        raise ValueError("Rigid clumps require shape-aware OBJ export, not sphere geometry")
     lengths, periodic, floor = domain_from_config(config)
     if not all(periodic[:2]) or periodic[2]:
         raise ValueError("BEACH periodic2 export requires x/y periodicity")
