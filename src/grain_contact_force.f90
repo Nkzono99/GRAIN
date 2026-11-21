@@ -11,7 +11,7 @@ module grain_contact_force
   use grain_vectors, only: norm, cross, transport_tangent, spin_tangent
   use grain_particles, only: particles_t
   use grain_domain, only: domain_t
-  use grain_contacts, only: contact_t, contacts_t, rebuild_contacts
+  use grain_contacts, only: contact_t, contacts_t, rebuild_contacts, share_clump_adhesion
   use grain_adhesion, only: adhesion_t, pull_off, jkr_radius, jkr_force
   use grain_microslip, only: microslip_force
   implicit none
@@ -95,6 +95,8 @@ contains
     if (model%adhesion%model == 'jkr') work = model%adhesion%work
     call rebuild_contacts(particles, domain, contacts, error, work, young, wall_young)
     if (allocated(error)) return
+    if (allocated(particles%owner) .and. model%adhesion%model == 'constant') &
+      call share_clump_adhesion(particles, domain, contacts, model%adhesion%clump_merge_ratio)
     reference = model%reference_overlap_ratio * sum(particles%radius) / real(size(particles%id), dp)
     do k = 1, contacts%n
       i = contacts%item(k)%i
@@ -157,7 +159,7 @@ contains
       a = jkr_radius(contact%overlap, effective_radius, young, model%adhesion%work)
     call contact_coefficients(model, j == 0, effective_radius, effective_mass, a*a/effective_radius, &
       reference, elastic, kt, cn, ct)
-    fc = pull_off(model%adhesion, effective_radius)
+    fc = pull_off(model%adhesion, effective_radius)*contact%adhesion_scale
     if (model%adhesion%model == 'jkr') then
       elastic = jkr_force(a, effective_radius, young, model%adhesion%work)
       contact%fn = elastic-cn*vn

@@ -14,6 +14,8 @@ module grain_particles
     ! Optional conservative broad-phase mask indexed by owner, rebuilt as
     ! bodies move. False entries must guarantee disjoint contact envelopes.
     logical, allocatable :: owner_neighbors(:,:)
+    ! Optional body radius indexed by owner (rigid clumps: equivalent radius scale).
+    real(dp), allocatable :: owner_radius(:)
     integer(i64), allocatable :: image(:, :)
     real(dp), allocatable :: radius(:), mass(:), inertia(:)
     real(dp), allocatable :: position(:, :), velocity(:, :), omega(:, :)

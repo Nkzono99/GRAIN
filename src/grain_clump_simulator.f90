@@ -7,7 +7,7 @@ module grain_clump_simulator
   use grain_config, only: config_t
   use grain_particles, only: particles_t,initialize_particles
   use grain_contacts, only: contacts_t
-  use grain_contact_force, only: update_forces
+  use grain_contact_force, only: update_forces,contact_model_t
   use grain_domain, only: domain_t,wrap_particles,minimum_image
   use grain_deposition, only: deposition_t,deposition_state_t,initialize_deposition,insert_rain,uniform
   use grain_rigid, only: clump_shape_t,read_clump,rotation_matrix,rigid_omega,rigid_drift
@@ -35,6 +35,9 @@ contains
     ! Box-frame vibration as for spheres: coordinates follow the floor and every body
     ! feels -m*a_box at its centre of mass (no torque in a non-rotating frame).
     real(dp) :: gravity_now(3),box_x(3),box_v(3),box_a(3),time
+    ! Active contact model: adhesion stays off until settle_then_adhere switches it on.
+    type(contact_model_t) :: model
+    real(dp) :: kinetic_limit,force_limit
     integer :: n,oldn,i,a,k,j,unit,stat,quiet,axis,h,ns,ntotal
     integer(i64) :: step,completed
     logical :: changed,generated,converged
@@ -46,16 +49,21 @@ contains
       error='Rigid clumps do not yet support checkpoints; omit [checkpoint].'
       return
     end if
-    if (cfg%contact%adhesion%model /= 'none' .or. cfg%contact%rolling /= 'none') then
-      error='Rigid clumps currently require adhesion.model="none" and rolling.model="none".'
+    if (cfg%contact%rolling /= 'none') then
+      error='Rigid clumps currently require rolling.model="none" (the shape resists rolling).'
+      return
+    end if
+    ! JKR pull-off scales with the contact radius, i.e. with the proxy-sphere size.
+    if (cfg%contact%adhesion%model == 'jkr') then
+      error='Rigid clumps support adhesion.model="constant" only, not JKR.'
       return
     end if
     if (cfg%contact%tangential /= 'mindlin') then
       error='Rigid clumps currently require contact.tangential="mindlin".'
       return
     end if
-    if (cfg%deposition%mode == 'settle_then_adhere' .or. cfg%deposition%kinetic_scope /= 'total') then
-      error='Rigid clumps support rain/settle/explicit and require kinetic_scope="total".'
+    if (cfg%deposition%kinetic_scope /= 'total') then
+      error='Rigid clumps require deposition.kinetic_scope="total".'
       return
     end if
     ns=max(1,size(cfg%shape_files))
@@ -107,6 +115,8 @@ contains
     end if
     n=size(bodies%id)
     allocate(momentum(3,n),source=0.0_dp)
+    model=cfg%contact
+    if (.not. state%adhesion_active) model%adhesion%model='none'
     call setup_bodies(1)
     call rebuild_proxies()
     if (allocated(error)) return
@@ -123,7 +133,8 @@ contains
       end if
       write(unit,'(a)') 'step,time_s,n,kinetic_energy_j,max_overlap_ratio,force_ratio,'// &
         'translational_kinetic_energy_j,rotational_kinetic_energy_j,'// &
-        'box_x_m,box_y_m,box_z_m,box_vx_m_s,box_vy_m_s,box_vz_m_s,box_ax_m_s2,box_ay_m_s2,box_az_m_s2'
+        'box_x_m,box_y_m,box_z_m,box_vx_m_s,box_vy_m_s,box_vz_m_s,box_ax_m_s2,box_ay_m_s2,box_az_m_s2,'// &
+        'adhesion_active'
     end if
     completed=0
     quiet=0
@@ -181,19 +192,38 @@ contains
       completed=step
       if (modulo(step,int(cfg%deposition%check_interval,i64))==0) then
         call measure()
-        if (unit /= 0) write(unit,'(i0,",",es25.16e3,",",i0,14(",",es25.16e3))') &
-          step,step*cfg%dt,n,kinetic,overlap,residual,translation,rotation,box_x,box_v,box_a
+        if (unit /= 0) write(unit,'(i0,",",es25.16e3,",",i0,14(",",es25.16e3),",",i0)') &
+          step,step*cfg%dt,n,kinetic,overlap,residual,translation,rotation,box_x,box_v,box_a, &
+          merge(1,0,state%adhesion_active)
         ! Even a zero-amplitude window delays rest detection, as for spheres.
         if (time < vibration_end(cfg%vibration)) quiet=0
         if (generated .and. n==source%count .and. step>=source%min_steps .and. &
             time >= vibration_end(cfg%vibration)) then
-          if (kinetic<=source%kinetic_tolerance .and. overlap<=source%overlap_tolerance .and. &
-              residual<=source%force_tolerance) then
+          kinetic_limit=source%kinetic_tolerance
+          force_limit=source%force_tolerance
+          if (.not. state%adhesion_active) then
+            kinetic_limit=source%pre_adhesion_kinetic_tolerance
+            force_limit=source%pre_adhesion_force_tolerance
+          end if
+          if (kinetic<=kinetic_limit .and. overlap<=source%overlap_tolerance .and. &
+              residual<=force_limit) then
             quiet=quiet+1
           else
             quiet=0
           end if
-          converged=quiet>=source%quiet_checks
+          if (quiet>=source%quiet_checks) then
+            if (.not. state%adhesion_active) then
+              ! settle_then_adhere: switch adhesion on at rest and relax again (as for spheres).
+              state%adhesion_active=.true.
+              model=cfg%contact
+              quiet=0
+              call forces(0.0_dp)
+              if (allocated(error)) return
+              print '(a,i0)', 'Adhesion enabled after settling at step ',step
+            else
+              converged=.true.
+            end if
+          end if
         end if
       end if
       if (cfg%snapshot_interval>0) then
@@ -263,6 +293,8 @@ contains
       call initialize_particles(beads,1.0_dp,1.0_dp,x,v,w)
       allocate(beads%owner(size(x,2)))
       allocate(beads%owner_neighbors(n,n))
+      allocate(beads%owner_radius(n))
+      beads%owner_radius=bodies%radius(:n)
       do i=1,n
         h=shape_id(i)
         do a=1,shapes(h)%n
@@ -322,7 +354,7 @@ contains
       if (allocated(error)) return
       contact_domain=cfg%domain
       contact_domain%gravity=0
-      call update_forces(beads,contact_domain,cfg%contact,contacts,dt,error,history_v,history_w)
+      call update_forces(beads,contact_domain,model,contacts,dt,error,history_v,history_w)
       if (allocated(error)) return
       do i=1,n
         bodies%force(:,i)=bodies%mass(i)*gravity_now

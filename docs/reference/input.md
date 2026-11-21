@@ -94,8 +94,8 @@ GRAIN の入力 TOML で指定できる全キーを、節ごとにまとめて�
 非球形剛体での `radius` と `radii` は
 clump 寸法に掛ける倍率 [m] で、同梱の実測 clump では体積等価半径に当たります。
 
-非球形剛体は明示配置・`rain`・`settle` に対応します。接線モデルは `"mindlin"`、
-静止判定は `kinetic_scope = "total"` を使い、付着・転がり抵抗・checkpoint は省略します。
+非球形剛体は明示配置・`rain`・`settle`・`settle_then_adhere` に対応します。接線モデルは `"mindlin"`、
+静止判定は `kinetic_scope = "total"` を使い、転がり抵抗・checkpoint は省略します。付着は `constant` だけです。
 `[vibration]` は `settle` と明示配置で真球と同じく使えます。
 設定例は [非球形剛体](../guide/rigid-clumps.md) にあります。
 
@@ -181,6 +181,7 @@ clump 寸法に掛ける倍率 [m] で、同梱の実測 clump では体積等�
 | `model` | 文字列 | — | 節あり: `"constant"`、節なし: 無効 | `"none"`, `"constant"`, `"jkr"` |
 | `pull_off_force` | 実数 | N | `constant` で必須 | 一定付着の引き剥がし力 Fc > 0。`constant` 専用 |
 | `work_of_adhesion` | 実数 | J/m² | `jkr` で必須 | JKR の分離仕事 W > 0（同種面では表面エネルギーの 2 倍）。`jkr` 専用 |
+| `clump_merge_ratio` | 実数 | — | `0.3` | 非球形剛体と `constant` 専用。同じ剛体の組の代理球の接点が、この比 × 小さい方の剛体の `radius` より近ければ一つの接点として Fc を分け合う（0 以上、0 で代理球の接点ごとに Fc） |
 
 JKR は `normal = "hertz"` と組み合わせます。引き剥がし力は `1.5 π W R*` です。
 

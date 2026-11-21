@@ -312,6 +312,11 @@ contains
     if (allocated(error)) return
     call read_cohesive_settings(table, config%contact, error)
     if (allocated(error)) return
+    if (config%contact%adhesion%clump_merge_given .and. len(config%shape_file) == 0 .and. &
+        size(config%shape_files) == 0) then
+      error = 'adhesion.clump_merge_ratio applies only to rigid clumps (particles.shape_file or shape_files).'
+      return
+    end if
     if (table%has_key('deposition')) call read_deposition_settings(table,config,error)
     if (allocated(error)) return
     call validate_domain(config, error)
@@ -865,7 +870,8 @@ contains
     if (table%has_key('adhesion')) then
       call get_section(table, 'adhesion', section, error)
       if (allocated(error)) return
-      call check_keys(section, [character(len=20) :: 'model','pull_off_force','work_of_adhesion'], 'adhesion.', error)
+      call check_keys(section, [character(len=20) :: 'model','pull_off_force','work_of_adhesion', &
+        'clump_merge_ratio'], 'adhesion.', error)
       if (allocated(error)) return
       name = 'constant'
       if (section%has_key('model')) then
@@ -883,6 +889,13 @@ contains
         call read_real(section,'pull_off_force','adhesion.pull_off_force',model%adhesion%force,error)
         if (model%adhesion%force <= 0) error = 'adhesion.pull_off_force must be positive.'
         if (section%has_key('work_of_adhesion')) error = 'work_of_adhesion applies only to JKR.'
+        if (section%has_key('clump_merge_ratio')) then
+          call read_real(section,'clump_merge_ratio','adhesion.clump_merge_ratio', &
+            model%adhesion%clump_merge_ratio,error)
+          if (.not. allocated(error) .and. model%adhesion%clump_merge_ratio < 0) &
+            error = 'adhesion.clump_merge_ratio must be nonnegative.'
+          model%adhesion%clump_merge_given = .true.
+        end if
       case ('jkr')
         call read_real(section,'work_of_adhesion','adhesion.work_of_adhesion',model%adhesion%work,error)
         if (model%adhesion%work <= 0) error = 'adhesion.work_of_adhesion must be positive.'
@@ -891,6 +904,9 @@ contains
       case default
         error = 'adhesion.model must be "none", "constant" or "jkr".'
       end select
+      if (allocated(error)) return
+      if (name /= 'constant' .and. section%has_key('clump_merge_ratio')) &
+        error = 'adhesion.clump_merge_ratio applies only to constant adhesion.'
       if (allocated(error)) return
       model%adhesion%model = name
     end if

@@ -10,6 +10,10 @@ module grain_adhesion
     real(dp) :: force = 0.0_dp
     ! Work of adhesion W (J/m^2), i.e. twice the single-surface energy.
     real(dp) :: work = 0.0_dp
+    ! Rigid clumps only: proxy contacts of one body pair closer than this ratio x the
+    ! smaller body radius are one physical contact and share one pull-off force.
+    real(dp) :: clump_merge_ratio = 0.3_dp
+    logical :: clump_merge_given = .false.
   end type
 contains
   pure function pull_off(adhesion, radius) result(force)
