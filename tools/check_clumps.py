@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Native clump integration checks; run on a compute node."""
 import csv
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -129,6 +130,86 @@ friction=0.5
                 angular += np.cross(x,v) + rot @ (np.array([.2,.5,.5])*(rot.T@omega))
         np.testing.assert_allclose(linear, 0, atol=1e-12)
         np.testing.assert_allclose(angular, 0, atol=1e-10)
+
+    def test_one_member_matches_sphere_under_vibration(self):
+        # Gamma = A (2 pi f)^2 / g ~ 24: the sphere leaves the floor and lands again.
+        shape = f"GRAINCLUMP1\n1\n{4*np.pi/3} {8*np.pi/15} {8*np.pi/15} {8*np.pi/15} 1\n0 0 0 1\n"
+        material = '''[material]
+young_modulus=100000.0
+poisson_ratio=0.25
+[contact]
+normal="hertz"
+restitution=0.5
+friction=0.5
+[vibration]
+amplitude=[0.002,0.0,0.01]
+frequency_hz=10.0
+start_time=0.0
+cycles=2
+ramp_cycles=1
+'''
+        options = dict(extra="floor_offset=0.0", positions="[[0.0,0.0,0.999]]", steps=25000, material=material)
+        a = self.run_case("sphere-vib", None, **options)
+        b = self.run_case("clump-vib", shape, **options)
+        still = self.run_case("clump-still", shape, **{**options, "material": material.replace(
+            "amplitude=[0.002,0.0,0.01]", "amplitude=[0.0,0.0,0.0]")})
+        self.assertGreater(abs(b["x"]-still["x"])+abs(b["z"]-still["z"]), 1e-4)
+        for key in a:
+            self.assertAlmostEqual(a[key], b[key], delta=1e-9, msg=key)
+
+    def test_settle_waits_for_zero_amplitude_window(self):
+        shape = f"GRAINCLUMP1\n1\n{4*np.pi/3} {8*np.pi/15} {8*np.pi/15} {8*np.pi/15} 1.5\n0 0 0 1\n"
+        end = {}
+        for name, window in (("plain", ""), ("window", "[vibration]\namplitude=[0.0,0.0,0.0]\n"
+                             "frequency_hz=10.0\nstart_time=5.0\ncycles=4\nramp_cycles=1\n")):
+            directory = self.root / name
+            directory.mkdir()
+            (directory / "shape.clump").write_text(shape)
+            (directory / "grain.toml").write_text(f'''[run]
+dt=1e-4
+steps=80000
+[domain]
+gravity=[0.0,0.0,-1.62]
+lengths=[10.0,10.0,0.0]
+periodic_axes=["x","y"]
+floor_offset=0.0
+[particles]
+shape_file="shape.clump"
+count=2
+radius=1.0
+density=1.0
+[material]
+young_modulus=100000.0
+poisson_ratio=0.25
+[contact]
+normal="hertz"
+restitution=0.5
+friction=0.5
+[deposition]
+mode="settle"
+seed=3
+height=0.01
+kinetic_scope="total"
+kinetic_tolerance=1e-8
+force_tolerance=1e-2
+overlap_tolerance=0.05
+check_interval=100
+quiet_checks=5
+[output]
+particles_file="particles.csv"
+summary_file="summary.json"
+diagnostics_file="diagnostics.csv"
+{window}''')
+            result = subprocess.run([EXE, directory / "grain.toml"], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            summary = json.loads((directory / "summary.json").read_text())
+            self.assertEqual(summary["status"], "converged")
+            end[name] = summary["time_s"]
+            with (directory / "diagnostics.csv").open() as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertTrue(all(float(r[k]) == 0.0 for r in rows for k in r if k.startswith("box_")))
+        self.assertLess(end["plain"], 5.4)
+        self.assertGreaterEqual(end["window"], 5.4)
 
 
 if __name__ == "__main__":

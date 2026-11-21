@@ -14,6 +14,7 @@ module grain_clump_simulator
   use grain_vectors, only: cross
   use grain_io, only: write_particles_csv,write_contacts_csv,write_summary
   use grain_checkpoint, only: write_snapshot
+  use grain_vibration, only: box_motion,vibration_end
   implicit none
   private
   public :: run_clumps
@@ -31,6 +32,9 @@ contains
     real(dp), allocatable :: momentum(:,:),principal(:,:),offset(:,:),vhalf(:,:),lhalf(:,:),vh(:,:),wh(:,:)
     real(dp), allocatable :: x(:,:),v(:,:),w(:,:),grown(:,:)
     real(dp) :: r(3,3),u1,u2,u3,kinetic,translation,rotation,overlap,residual,weight,scale,bound
+    ! Box-frame vibration as for spheres: coordinates follow the floor and every body
+    ! feels -m*a_box at its centre of mass (no torque in a non-rotating frame).
+    real(dp) :: gravity_now(3),box_x(3),box_v(3),box_a(3),time
     integer :: n,oldn,i,a,k,j,unit,stat,quiet,axis,h,ns,ntotal
     integer(i64) :: step,completed
     logical :: changed,generated,converged
@@ -52,10 +56,6 @@ contains
     end if
     if (cfg%deposition%mode == 'settle_then_adhere' .or. cfg%deposition%kinetic_scope /= 'total') then
       error='Rigid clumps support rain/settle/explicit and require kinetic_scope="total".'
-      return
-    end if
-    if (any(cfg%vibration%amplitude /= 0)) then
-      error='Rigid clumps do not yet support vibration.'
       return
     end if
     ns=max(1,size(cfg%shape_files))
@@ -110,6 +110,8 @@ contains
     call setup_bodies(1)
     call rebuild_proxies()
     if (allocated(error)) return
+    call box_motion(cfg%vibration,0.0_dp,box_x,box_v,box_a)
+    gravity_now=cfg%domain%gravity-box_a
     call forces(0.0_dp)
     if (allocated(error)) return
     unit=0
@@ -120,7 +122,8 @@ contains
         return
       end if
       write(unit,'(a)') 'step,time_s,n,kinetic_energy_j,max_overlap_ratio,force_ratio,'// &
-        'translational_kinetic_energy_j,rotational_kinetic_energy_j'
+        'translational_kinetic_energy_j,rotational_kinetic_energy_j,'// &
+        'box_x_m,box_y_m,box_z_m,box_vx_m_s,box_vy_m_s,box_vz_m_s,box_ax_m_s2,box_ay_m_s2,box_az_m_s2'
     end if
     completed=0
     quiet=0
@@ -131,6 +134,9 @@ contains
     end if
     do step=1,int(cfg%steps,i64)
       oldn=n
+      time=real(step,dp)*cfg%dt
+      call box_motion(cfg%vibration,time,box_x,box_v,box_a)
+      gravity_now=cfg%domain%gravity-box_a
       if (generated) then
         ! Source placement sees the contact-envelope bound, not equivalent radius.
         bodies%radius=bodies%radius*bound
@@ -175,9 +181,12 @@ contains
       completed=step
       if (modulo(step,int(cfg%deposition%check_interval,i64))==0) then
         call measure()
-        if (unit /= 0) write(unit,'(i0,",",es25.16e3,",",i0,5(",",es25.16e3))') &
-          step,step*cfg%dt,n,kinetic,overlap,residual,translation,rotation
-        if (generated .and. n==source%count .and. step>=source%min_steps) then
+        if (unit /= 0) write(unit,'(i0,",",es25.16e3,",",i0,14(",",es25.16e3))') &
+          step,step*cfg%dt,n,kinetic,overlap,residual,translation,rotation,box_x,box_v,box_a
+        ! Even a zero-amplitude window delays rest detection, as for spheres.
+        if (time < vibration_end(cfg%vibration)) quiet=0
+        if (generated .and. n==source%count .and. step>=source%min_steps .and. &
+            time >= vibration_end(cfg%vibration)) then
           if (kinetic<=source%kinetic_tolerance .and. overlap<=source%overlap_tolerance .and. &
               residual<=source%force_tolerance) then
             quiet=quiet+1
@@ -316,7 +325,7 @@ contains
       call update_forces(beads,contact_domain,cfg%contact,contacts,dt,error,history_v,history_w)
       if (allocated(error)) return
       do i=1,n
-        bodies%force(:,i)=bodies%mass(i)*cfg%domain%gravity
+        bodies%force(:,i)=bodies%mass(i)*gravity_now
         bodies%torque(:,i)=0
         h=shape_id(i)
         do a=1,shapes(h)%n

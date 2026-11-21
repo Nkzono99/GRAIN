@@ -102,7 +102,10 @@ class Adapter:
         updates = {f"output.{key}": f"../work/{value}" for key, value in OUTPUTS.items()}
         if "snapshot_prefix" in output or "snapshot_interval" in output:
             updates["output.snapshot_prefix"] = "../work/snapshots/snapshot-"
-        updates["checkpoint.file"] = "../work/checkpoint.bin"
+        particles = config.get("particles", {})
+        # Rigid clumps have no checkpoint format yet and reject [checkpoint].
+        if "shape_file" not in particles and "shape_files" not in particles:
+            updates["checkpoint.file"] = "../work/checkpoint.bin"
         written = [INPUT]
         restart = config.get("checkpoint", {}).get("restart")
         if restart:
@@ -202,6 +205,9 @@ class Adapter:
         current = _config(run_dir)
         if _physics(original) != _physics(current):
             raise ValueError("continuation may change run.steps and output/checkpoint settings only; keep physics, seed and dt unchanged")
+        particles = original.get("particles", {})
+        if "shape_file" in particles or "shape_files" in particles:
+            raise ValueError("rigid clumps have no checkpoint; continue by running again with more run.steps")
         source = src_run / "work/checkpoint.bin"
         if not source.is_file():
             raise ValueError(f"{src_run}: no GRAIN checkpoint in work/checkpoint.bin")

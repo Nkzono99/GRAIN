@@ -95,7 +95,8 @@ GRAIN の入力 TOML で指定できる全キーを、節ごとにまとめて�
 clump 寸法に掛ける倍率 [m] で、同梱の実測 clump では体積等価半径に当たります。
 
 非球形剛体は明示配置・`rain`・`settle` に対応します。接線モデルは `"mindlin"`、
-静止判定は `kinetic_scope = "total"` を使い、付着・転がり抵抗・振動・checkpoint は省略します。
+静止判定は `kinetic_scope = "total"` を使い、付着・転がり抵抗・checkpoint は省略します。
+`[vibration]` は `settle` と明示配置で真球と同じく使えます。
 設定例は [非球形剛体](../guide/rigid-clumps.md) にあります。
 
 ### 明示配置

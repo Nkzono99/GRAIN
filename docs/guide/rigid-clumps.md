@@ -83,8 +83,12 @@ cx cy cz sphere_radius
 質量は `density*volume*radius**3`、慣性は `density*I*radius**5` です。
 周期長は最大包絡半径の4倍を超える必要があります。
 
-現状は `explicit`、`rain`、`settle` と固定床のみです。付着・転がり抵抗・MDR・振動・
+現状は `explicit`、`rain`、`settle` と固定床のみです。付着・転がり抵抗・MDR・
 checkpoint/restartは未対応で、指定時はエラーになります。
+`[vibration]` は真球と同じ[箱・床の振動](vibration.md)で、`settle` と明示配置に使えます。
+座標は床に追随する箱座標のままで、各剛体の重心に `−m a_box(t)` を加えます（回転しない座標系なので
+トルクは生じません）。振幅 0 の対照も含め、振動窓が終わるまで静止判定を保留します。
+diagnostics の末尾に真球と同じ `box_*` 列（箱の変位・速度・加速度）を出力します。
 静止判定は並進と回転の両方を含み、力残差にはトルクも含みます。
 `max_steps` は静止を意味しません。
 

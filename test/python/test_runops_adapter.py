@@ -107,6 +107,15 @@ class RunopsAdapter(unittest.TestCase):
         self.assertTrue((self.run / "work/snapshots").is_dir())
         self.assertNotIn(str(self.run), text)
 
+    def test_render_omits_checkpoint_for_rigid_clumps(self):
+        clump = self.make_run("clump", EXPLICIT.replace("[checkpoint]\ninterval = 2\n", "").replace(
+            "density = 3000.0\n", 'density = 3000.0\nshape_file = "shape.clump"\n'))
+        self.adapter.render_inputs({}, clump)
+        config = tomllib.loads((clump / "input/grain.toml").read_text())
+        self.assertNotIn("checkpoint", config)
+        self.assertEqual(config["particles"]["shape_file"], "shape.clump")
+        self.assertEqual(config["output"]["particles_file"], "../work/particles.csv")
+
     @unittest.skipUnless(HAS_RUNOPS and EXECUTABLE, "set GRAIN_TEST_EXECUTABLE and install runops")
     def test_solver_restart_survives_source_removal_and_run_move(self):
         def execute(run):
