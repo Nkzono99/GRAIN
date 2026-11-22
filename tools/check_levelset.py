@@ -92,6 +92,11 @@ diagnostics_file="diagnostics.csv"
         with (directory / "particles.csv").open() as stream:
             return [{k: float(v) for k, v in row.items()} for row in csv.DictReader(stream)]
 
+    def assertNoLateContacts(self, name):
+        # Ordinary contacts are found as they touch: none starts its force from an offset.
+        out = (self.root / name / "stdout.txt").read_text()
+        self.assertRegex(out, r"found late \(force from an offset\): 0,", out)
+
     def assertStatesClose(self, a, b, rel=1e-3, scale=1.0):
         for ra, rb in zip(a, b):
             for key in ("x", "y", "z", "vx", "vy", "vz", "wx", "wy", "wz"):
@@ -106,6 +111,7 @@ diagnostics_file="diagnostics.csv"
         b = self.run_case("floor-ls", ["sphere.levelset"], **case)
         self.assertGreater(a[0]["vz"], 0.3)                      # it bounced
         self.assertStatesClose(a, b)
+        self.assertNoLateContacts("floor-ls")
 
     def test_sphere_pair_impact_matches_spheres(self):
         case = dict(positions="[[0.0,0.0,0.0],[2.05,0.6,0.3]]", velocities="[[0.5,0.0,0.0],[-0.5,0.0,0.0]]",
@@ -115,6 +121,7 @@ diagnostics_file="diagnostics.csv"
         b = self.run_case("pair-ls", ["sphere.levelset"], ids="[1,1]", **case)
         self.assertLess(a[0]["vx"], 0.4)                         # they collided
         self.assertStatesClose(a, b)
+        self.assertNoLateContacts("pair-ls")
 
     def test_periodic_image_pair_matches_spheres(self):
         case = dict(positions="[[0.4,0.0,0.0],[7.55,0.5,0.0]]", velocities="[[-0.5,0.0,0.0],[0.5,0.0,0.0]]",
@@ -176,6 +183,7 @@ diagnostics_file="diagnostics.csv"
 
     def test_irregular_elastic_pair_conserves_momentum_and_energy(self):
         (p0, l0, e0), (p1, l1, e1) = self.irregular_pair("elastic", 1.0, 0.0, 1e7)
+        self.assertNoLateContacts("elastic")
         self.assertGreater(np.linalg.norm(p1 - [0, 0, 0.1 * 4 * math.pi / 3]), -1)   # finite
         np.testing.assert_allclose(p1, p0, atol=1e-9)
         np.testing.assert_allclose(l1, l0, atol=1e-8)

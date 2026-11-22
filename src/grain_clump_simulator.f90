@@ -307,6 +307,8 @@ contains
       print '(a,i0,a,i0,3a)', 'Level-set bodies: ',n,' bodies, ',ns,' shapes; status=',status
       if (lset%list_skin>0) print '(a,i0,a,i0)', 'Level-set node lists: built ',patches%lists_built, &
         ', kept ',patches%lists_kept
+      print '(a,i0,a,es10.3)', 'Level-set contacts found late (force from an offset): ',patches%late, &
+        ', largest offset / radius ',patches%max_offset
     else
       print '(a,i0,a,i0,3a)', 'Rigid clumps: ',n,' bodies, ',ns,' shapes; status=',status
     end if

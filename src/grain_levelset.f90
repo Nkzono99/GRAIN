@@ -8,7 +8,10 @@
 ! minimiser is the contact point and grad phi_B - grad phi_A the normal (B to A). Each
 ! patch is then one Hertz-Mindlin contact (with one pull-off force under constant
 ! adhesion) between two virtual spheres of radius contact_radius_ratio x body radius
-! that touch at the contact point, evaluated by the sphere contact law.
+! that touch at the contact point, evaluated by the sphere contact law. A contact first
+! found deeper than the bodies approached in the step (an asperity finer than the surface
+! nodes, found late) starts its force at that overlap (offset), so that finding it never
+! adds elastic energy.
 ! Node lists (list_skin > 0): for each pair, the nodes that may become candidates while the
 ! bodies move less than list_skin relative to each other are kept, and only they are
 ! sampled until then. The candidates, and so the results, are those of a full scan.
@@ -86,6 +89,10 @@ module grain_levelset
     real(dp), allocatable :: point(:,:)           ! contact point minus position of i (world units)
     real(dp), allocatable :: lever_j(:,:)         ! contact point minus (image) position of j
     real(dp), allocatable :: anchor(:,:)          ! contact point in i's frame, in radii of i
+    ! Overlap at which the force of a contact starts (0 unless found late; never grows).
+    real(dp), allocatable :: offset(:)
+    integer(i64) :: late = 0                      ! contacts found late (offset set at birth)
+    real(dp) :: max_offset = 0                    ! largest offset / smaller body radius so far
     integer :: nlist = 0
     integer, allocatable :: list_row(:)           ! CSR by body i
     type(node_list_t), allocatable :: list(:)
@@ -478,11 +485,13 @@ contains
     call move_alloc(patches%point, old%point)
     call move_alloc(patches%lever_j, old%lever_j)
     call move_alloc(patches%anchor, old%anchor)
+    call move_alloc(patches%offset, old%offset)
     old%n = patches%n
     patches%n = 0
     patches%max_overlap = 0
     allocate(patches%item(max(16, 2*old%n)), patches%point(3, max(16, 2*old%n)))
     allocate(patches%lever_j(3, size(patches%item)), patches%anchor(3, size(patches%item)), patches%row(n+1))
+    allocate(patches%offset(size(patches%item)))
     lists = settings%list_skin > 0
     call move_alloc(patches%list, old%list)
     call move_alloc(patches%list_row, old%list_row)
@@ -555,7 +564,9 @@ contains
       entry = patches%item(k)
       entry%i = a
       entry%j = merge(b, 0, j > 0)
+      entry%overlap = max(0.0_dp, patches%item(k)%overlap-patches%offset(k))
       call evaluate_contact(virtual, model, entry, reference, dt, hvi-hvj, hwi, hwj)
+      entry%overlap = patches%item(k)%overlap
       entry%i = i
       entry%j = j
       patches%item(k) = entry
@@ -659,11 +670,8 @@ contains
           end do
         end do neighbours
         if (.not. seed) cycle
-        ! A node next to a contact already found lies in its basin.
-        do m = 1, nfound
-          if (sum((found(:,m)-cand(:,c))**2) < near**2) exit
-        end do
-        if (m <= nfound) cycle
+        ! Seeds next to a contact already found are refined too: an asperity beside a
+        ! shallower contact is a minimum of its own (the same minimum is merged by keep).
         if (nfound == size(found_depth)) exit
         x = cand(:,c)
         call refine(i, j, s, x, pa, ga, pb, gb)
@@ -1156,10 +1164,10 @@ contains
       integer(i64), intent(in) :: key(3)
       real(dp), intent(in) :: point(3), lever_j(3), anchor(3), normal(3), overlap, limit
       type(contact_t), allocatable :: grown(:)
-      real(dp), allocatable :: g1(:,:), g2(:,:), g3(:,:)
+      real(dp), allocatable :: g1(:,:), g2(:,:), g3(:,:), g4(:)
       type(contact_t) :: entry
       integer :: k, best
-      real(dp) :: d, dbest
+      real(dp) :: d, dbest, offset, approach(3)
       entry = contact_t()
       entry%i = i
       entry%j = j
@@ -1192,31 +1200,46 @@ contains
           end do
         end if
       end if
+      d = bodies%radius(i)
+      if (j > 0) d = min(d, bodies%radius(j))
+      offset = 0
       if (best > 0) then
         entry%tangent = old%item(best)%tangent
         entry%stiffness = old%item(best)%stiffness
         entry%previous_normal = old%item(best)%normal
         entry%previous_arm_i = old%item(best)%arm_i
         entry%previous_arm_j = old%item(best)%arm_j
+        offset = min(old%offset(best), overlap)
+      else if (allocated(old%row)) then
+        ! A new contact deeper than twice the normal approach in one step was missed before:
+        ! its force starts from that overlap. (Contacts of the first call, as given, have none.)
+        approach = bodies%velocity(:,i)+cross(bodies%omega(:,i), point)
+        if (j > 0) approach = approach-bodies%velocity(:,j)-cross(bodies%omega(:,j), lever_j)
+        offset = max(0.0_dp, overlap-2*abs(dot_product(approach, normal))*dt)
+        if (offset > 0) then
+          patches%late = patches%late+1
+          patches%max_offset = max(patches%max_offset, offset/d)
+        end if
       end if
       if (patches%n == size(patches%item)) then
-        allocate(grown(2*patches%n), g1(3,2*patches%n), g2(3,2*patches%n), g3(3,2*patches%n))
+        allocate(grown(2*patches%n), g1(3,2*patches%n), g2(3,2*patches%n), g3(3,2*patches%n), g4(2*patches%n))
         grown(:patches%n) = patches%item(:patches%n)
         g1(:,:patches%n) = patches%point(:,:patches%n)
         g2(:,:patches%n) = patches%lever_j(:,:patches%n)
         g3(:,:patches%n) = patches%anchor(:,:patches%n)
+        g4(:patches%n) = patches%offset(:patches%n)
         call move_alloc(grown, patches%item)
         call move_alloc(g1, patches%point)
         call move_alloc(g2, patches%lever_j)
         call move_alloc(g3, patches%anchor)
+        call move_alloc(g4, patches%offset)
       end if
       patches%n = patches%n+1
       patches%item(patches%n) = entry
       patches%point(:,patches%n) = point
       patches%lever_j(:,patches%n) = lever_j
       patches%anchor(:,patches%n) = anchor
-      d = bodies%radius(i)
-      if (j > 0) d = min(d, bodies%radius(j))
+      patches%offset(patches%n) = offset
       patches%max_overlap = max(patches%max_overlap, overlap/d)
     end subroutine
   end subroutine
@@ -1232,11 +1255,11 @@ contains
       error = 'Cannot write level-set contacts: '//path
       return
     end if
-    write(unit,'(a)') 'i,j,x_m,y_m,z_m,nx,ny,nz,overlap_m,fn_n,ftx_n,fty_n,ftz_n'
+    write(unit,'(a)') 'i,j,x_m,y_m,z_m,nx,ny,nz,overlap_m,fn_n,ftx_n,fty_n,ftz_n,offset_m'
     do k = 1, patches%n
       i = patches%item(k)%i
-      write(unit,'(i0,",",i0,11(",",es25.16e3))') i, patches%item(k)%j, bodies%position(:,i)+patches%point(:,k), &
-        patches%item(k)%normal, patches%item(k)%overlap, patches%item(k)%fn, patches%item(k)%ft
+      write(unit,'(i0,",",i0,12(",",es25.16e3))') i, patches%item(k)%j, bodies%position(:,i)+patches%point(:,k), &
+        patches%item(k)%normal, patches%item(k)%overlap, patches%item(k)%fn, patches%item(k)%ft, patches%offset(k)
     end do
     close(unit)
   end subroutine
