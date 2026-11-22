@@ -9,6 +9,9 @@
 ! patch is then one Hertz-Mindlin contact (with one pull-off force under constant
 ! adhesion) between two virtual spheres of radius contact_radius_ratio x body radius
 ! that touch at the contact point, evaluated by the sphere contact law.
+! Node lists (list_skin > 0): for each pair, the nodes that may become candidates while the
+! bodies move less than list_skin relative to each other are kept, and only they are
+! sampled until then. The candidates, and so the results, are those of a full scan.
 module grain_levelset
   use, intrinsic :: iso_fortran_env, only: int32, real32, real64
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
@@ -22,7 +25,7 @@ module grain_levelset
   use grain_rigid, only: rotation_matrix
   implicit none
   private
-  public :: levelset_shape_t, levelset_settings_t, patches_t, is_levelset_file, read_levelset, &
+  public :: levelset_shape_t, levelset_settings_t, patches_t, node_list_t, is_levelset_file, read_levelset, &
     levelset_sample, levelset_smooth, levelset_forces, write_patches_csv
 
   character(len=8), parameter :: magic = 'GRAINLS1'
@@ -34,16 +37,19 @@ module grain_levelset
     real(dp) :: volume = 0, inertia(3) = 0, bound = 0, origin(3) = 0, pitch = 0, spacing = 0
     ! Smallest phi on the grid boundary: points outside the grid are at least this far away.
     real(dp) :: edge = 0
+    ! Bound of |grad| of the trilinear phi (at least 1): sampled phi changes by at most this
+    ! times the displacement (node lists).
+    real(dp) :: lipschitz = 1
     real(real32), allocatable :: phi(:,:,:)
     ! Cubic B-spline coefficients interpolating phi: a smooth (C2) surface for locating
     ! the contact point; trilinear phi screens candidate nodes.
     real(real32), allocatable :: coef(:,:,:)
     real(dp), allocatable :: node(:,:)
     ! Nodes grouped by coarse cells (CSR): culled together when the cell is far from the other body.
-    integer, allocatable :: cluster_start(:), cluster_node(:)
+    integer, allocatable :: cluster_start(:), cluster_node(:), node_cluster(:)
     real(dp), allocatable :: cluster_center(:,:), cluster_radius(:)
     integer :: ngroup = 0
-    integer, allocatable :: group_start(:), group_cluster(:)
+    integer, allocatable :: group_start(:), group_cluster(:), cluster_group(:)
     real(dp), allocatable :: group_center(:,:), group_radius(:)
   end type
 
@@ -54,6 +60,22 @@ module grain_levelset
     real(dp) :: contact_radius_ratio = 1.0_dp
     ! Nodes within search_margin x the smaller body radius outside the other surface are candidates.
     real(dp) :: search_margin = 0.02_dp
+    ! Node lists stay valid while the bodies of a pair move less than list_skin x the smaller
+    ! radius relative to each other (0: scan every node of every pair each step).
+    real(dp) :: list_skin = 0.01_dp
+  end type
+
+  ! Nodes of a pair (j = 0: floor) that may become candidates, in the order of a full scan:
+  ! node(:n_i) of body i, node(n_i+1:n) of body j, with their sampled distances when listed.
+  ! Valid while the relative motion since the reference state (rot_i, rot_j, s, height)
+  ! stays within the skin.
+  type :: node_list_t
+    integer :: j = 0, id_i = 0, id_j = 0, n_i = 0, n = 0
+    integer(i64) :: key(3) = 0
+    logical :: valid = .false.
+    real(dp) :: rot_i(3,3) = 0, rot_j(3,3) = 0, s(3) = 0, height = 0
+    integer, allocatable :: node(:)
+    real(dp), allocatable :: value(:)
   end type
 
   type :: patches_t
@@ -64,6 +86,10 @@ module grain_levelset
     real(dp), allocatable :: point(:,:)           ! contact point minus position of i (world units)
     real(dp), allocatable :: lever_j(:,:)         ! contact point minus (image) position of j
     real(dp), allocatable :: anchor(:,:)          ! contact point in i's frame, in radii of i
+    integer :: nlist = 0
+    integer, allocatable :: list_row(:)           ! CSR by body i
+    type(node_list_t), allocatable :: list(:)
+    integer(i64) :: lists_built = 0, lists_kept = 0
   end type
 contains
   logical function is_levelset_file(path) result(yes)
@@ -129,8 +155,29 @@ contains
       error = 'Level-set grid must enclose the body with a margin (phi > 0 on its boundary): '//path
       return
     end if
+    call lipschitz_bound(shape)
     call build_clusters(shape)
     call prefilter(shape)
+  end subroutine
+
+  ! Within a grid cell the trilinear d phi/dx is a weighted mean of the cell's x differences, so
+  ! |grad phi| <= |(Dx, Dy, Dz)|/pitch with D the largest difference along each axis.
+  subroutine lipschitz_bound(shape)
+    type(levelset_shape_t), intent(inout) :: shape
+    real(dp) :: d(3)
+    integer :: i, j, k
+    d = 0
+    do k = 1, shape%n(3)
+      do j = 1, shape%n(2)
+        do i = 1, shape%n(1)
+          if (i > 1) d(1) = max(d(1), abs(real(shape%phi(i,j,k), dp)-real(shape%phi(i-1,j,k), dp)))
+          if (j > 1) d(2) = max(d(2), abs(real(shape%phi(i,j,k), dp)-real(shape%phi(i,j-1,k), dp)))
+          if (k > 1) d(3) = max(d(3), abs(real(shape%phi(i,j,k), dp)-real(shape%phi(i,j,k-1), dp)))
+        end do
+      end do
+    end do
+    ! Small allowance for rounding in the interpolation.
+    shape%lipschitz = max(1.0_dp, (1+1e-6_dp)*norm2(d)/shape%pitch)
   end subroutine
 
   ! Interpolating cubic B-spline coefficients (Unser 1993): a causal and an anticausal
@@ -194,7 +241,7 @@ contains
     type(levelset_shape_t), intent(in) :: shape
     real(dp), intent(in) :: q(3)
     real(dp), intent(out) :: phi, grad(3)
-    real(dp) :: u(3), t(3), w(0:3,3), d(0:3,3), s, sx, sy, sz, c
+    real(dp) :: u(3), t(3), w(0:3,3), d(0:3,3), s, sx, sy, sz, c, ww(0:3,0:3), dw(0:3,0:3), wd(0:3,0:3)
     integer :: base(3), a, b, e, axis
     u = (q-shape%origin)/shape%pitch
     if (any(u < 1) .or. any(u > real(shape%n-3, dp))) then
@@ -215,16 +262,24 @@ contains
         d(3,axis) = x**2/2
       end associate
     end do
+    ! Products of the x and y weights, as in the left-to-right product w_x w_y w_z c.
+    do b = 0, 3
+      do a = 0, 3
+        ww(a,b) = w(a,1)*w(b,2)
+        dw(a,b) = d(a,1)*w(b,2)
+        wd(a,b) = w(a,1)*d(b,2)
+      end do
+    end do
     s = 0; sx = 0; sy = 0; sz = 0
     ! Grid index g (0-based) is array index g+1; the stencil is base-1 .. base+2.
     do e = 0, 3
       do b = 0, 3
         do a = 0, 3
           c = shape%coef(base(1)+a, base(2)+b, base(3)+e)
-          s = s+w(a,1)*w(b,2)*w(e,3)*c
-          sx = sx+d(a,1)*w(b,2)*w(e,3)*c
-          sy = sy+w(a,1)*d(b,2)*w(e,3)*c
-          sz = sz+w(a,1)*w(b,2)*d(e,3)*c
+          s = s+ww(a,b)*w(e,3)*c
+          sx = sx+dw(a,b)*w(e,3)*c
+          sy = sy+wd(a,b)*w(e,3)*c
+          sz = sz+ww(a,b)*d(e,3)*c
         end do
       end do
     end do
@@ -253,7 +308,7 @@ contains
       end if
     end do
     shape%ncluster = m
-    allocate(shape%cluster_start(m+1), shape%cluster_node(shape%nnode), fill(m))
+    allocate(shape%cluster_start(m+1), shape%cluster_node(shape%nnode), shape%node_cluster(shape%nnode), fill(m))
     allocate(shape%cluster_center(3,m), shape%cluster_radius(m))
     shape%cluster_start(1) = 1
     do c = 1, product(nc)
@@ -263,6 +318,7 @@ contains
     do k = 1, shape%nnode
       c = map(key(k))
       shape%cluster_node(fill(c)) = k
+      shape%node_cluster(k) = c
       fill(c) = fill(c)+1
     end do
     do c = 1, m
@@ -292,7 +348,7 @@ contains
       end if
     end do
     shape%ngroup = m
-    allocate(shape%group_start(m+1), shape%group_cluster(shape%ncluster), fill(m))
+    allocate(shape%group_start(m+1), shape%group_cluster(shape%ncluster), shape%cluster_group(shape%ncluster), fill(m))
     allocate(shape%group_center(3,m), shape%group_radius(m))
     shape%group_start(1) = 1
     do k = 1, product(nc)
@@ -302,6 +358,7 @@ contains
     do c = 1, shape%ncluster
       k = map(key(c))
       shape%group_cluster(fill(k)) = c
+      shape%cluster_group(c) = k
       fill(k) = fill(k)+1
     end do
     do k = 1, m
@@ -387,6 +444,7 @@ contains
     real(dp) :: s(3), cutoff, reference, force(3), ci(3), cj(3), hvi(3), hvj(3), hwi(3), hwj(3)
     integer :: n, i, j, k, a, b, shift(3), ncand
     integer(i64) :: key(3)
+    logical :: lists
 
     n = size(bodies%id)
     k = 0
@@ -425,9 +483,16 @@ contains
     patches%max_overlap = 0
     allocate(patches%item(max(16, 2*old%n)), patches%point(3, max(16, 2*old%n)))
     allocate(patches%lever_j(3, size(patches%item)), patches%anchor(3, size(patches%item)), patches%row(n+1))
+    lists = settings%list_skin > 0
+    call move_alloc(patches%list, old%list)
+    call move_alloc(patches%list_row, old%list_row)
+    old%nlist = patches%nlist
+    patches%nlist = 0
+    allocate(patches%list(max(16, old%nlist+16)), patches%list_row(n+1))
     allocate(cand(3,256), depth(256))
     do i = 1, n
       patches%row(i) = patches%n+1
+      patches%list_row(i) = patches%nlist+1
       if (domain%floor%enabled) then
         if (plane_distance(domain%floor, bodies%position(:,i)) <= &
             shapes(shape_id(i))%bound*bodies%radius(i)+settings%search_margin*bodies%radius(i)) &
@@ -443,6 +508,7 @@ contains
       end do
     end do
     patches%row(n+1) = patches%n+1
+    patches%list_row(n+1) = patches%nlist+1
 
 100 bodies%force = 0
     bodies%torque = 0
@@ -509,10 +575,11 @@ contains
       integer, intent(in) :: i, j, shift(3)
       real(dp), intent(in) :: s(3)
       integer(i64), intent(in) :: key(3)
-      real(dp) :: eps, link, near, merge, x(3), xa(3), point(3), normal(3), overlap, pa, pb, ga(3), gb(3)
+      real(dp) :: eps, link, near, merge, x(3), xa(3), point(3), normal(3), overlap, pa, pb, ga(3), gb(3), skin
+      real(dp) :: moved_i, moved_j, lip_i, lip_j
       real(dp), allocatable :: found(:,:), found_depth(:)
       integer, allocatable :: label(:)
-      integer :: c, d, m, l, k, nfound, o, cell(3)
+      integer :: c, d, m, l, k, nfound, o, cell(3), li
       logical :: seed, changed
       eps = settings%search_margin*bodies%radius(i)
       link = settings%patch_ratio*bodies%radius(i)
@@ -527,10 +594,34 @@ contains
       merge = 0.25_dp*near
       near = 1.5_dp*near
       ncand = 0
-      ! Nodes of i inside the other surface (j or the floor) ...
-      call collect(i, [0.0_dp, 0.0_dp, 0.0_dp], j, s, eps)
-      ! ... and nodes of j inside i.
-      if (j > 0) call collect(j, s, i, [0.0_dp, 0.0_dp, 0.0_dp], eps)
+      skin = settings%list_skin*bodies%radius(i)
+      if (j > 0) skin = settings%list_skin*min(bodies%radius(i), bodies%radius(j))
+      if (lists .and. list_usable(i, j, eps, skin)) then
+        li = take_list(i, j, key)
+        if (current(patches%list(li), i, j, s, skin, moved_i, moved_j)) then
+          patches%lists_kept = patches%lists_kept+1
+        else
+          call build_list(patches%list(li), i, j, s, eps, skin)
+          patches%lists_built = patches%lists_built+1
+          moved_i = 0
+          moved_j = 0
+        end if
+        ! Largest drop of a listed node's sampled distance since the list was built.
+        lip_i = shapes(shape_id(i))%lipschitz
+        lip_j = 1
+        if (j > 0) lip_j = shapes(shape_id(j))%lipschitz
+        associate(list => patches%list(li))
+          call collect_listed(i, [0.0_dp, 0.0_dp, 0.0_dp], j, s, eps, list%node(:list%n_i), &
+            list%value(:list%n_i), lip_j*moved_i*(1+1e-6_dp))
+          if (j > 0) call collect_listed(j, s, i, [0.0_dp, 0.0_dp, 0.0_dp], eps, list%node(list%n_i+1:list%n), &
+            list%value(list%n_i+1:list%n), lip_i*moved_j*(1+1e-6_dp))
+        end associate
+      else
+        ! Nodes of i inside the other surface (j or the floor) ...
+        call collect(i, [0.0_dp, 0.0_dp, 0.0_dp], j, s, eps)
+        ! ... and nodes of j inside i.
+        if (j > 0) call collect(j, s, i, [0.0_dp, 0.0_dp, 0.0_dp], eps)
+      end if
       if (ncand == 0) return
       allocate(found(3,ncand+16), found_depth(ncand+16))
       call hash_candidates(near)
@@ -644,22 +735,10 @@ contains
     subroutine collect(p, op, q, oq, eps)
       integer, intent(in) :: p, q
       real(dp), intent(in) :: op(3), oq(3), eps
-      real(dp) :: m(3,3), t(3), value, x(3), rp, rq, slack
+      real(dp) :: m(3,3), t(3), value, x(3), rq, slack
       integer :: g, gc, c, k, node
-      rp = bodies%radius(p)
-      slack = eps
-      m = 0
-      t = 0
-      rq = 1
+      call side_frame(p, op, q, oq, eps, m, t, rq, slack)
       associate(sp => shapes(shape_id(p)))
-        if (q > 0) then
-          rq = bodies%radius(q)
-          ! Body-q coordinates (in radii of q) of a node: m x node + t.
-          m = matmul(transpose(rot(:,:,q)), rot(:,:,p))*(rp/rq)
-          t = matmul(transpose(rot(:,:,q)), op-oq)/rq
-          ! The distance is 1-Lipschitz; two grid pitches cover the trilinear interpolation error.
-          slack = eps+2*rq*shapes(shape_id(q))%pitch
-        end if
         do g = 1, sp%ngroup
           if (far(p, q, op, oq, m, t, eps, slack, sp%group_center(:,g), sp%group_radius(g))) cycle
           do gc = sp%group_start(g), sp%group_start(g+1)-1
@@ -667,22 +746,272 @@ contains
           if (far(p, q, op, oq, m, t, eps, slack, sp%cluster_center(:,c), sp%cluster_radius(c))) cycle
           do k = sp%cluster_start(c), sp%cluster_start(c+1)-1
             node = sp%cluster_node(k)
-            if (q > 0) then
-              call levelset_sample(shapes(shape_id(q)), matmul(m, sp%node(:,node))+t, value)
-              value = rq*value
-              if (value >= eps) cycle
-              x = op+rp*matmul(rot(:,:,p), sp%node(:,node))
-            else
-              x = op+rp*matmul(rot(:,:,p), sp%node(:,node))
-              value = floor_phi(p, x)
-              if (value >= eps) cycle
-            end if
+            call node_distance(p, op, q, m, t, rq, node, eps, value, x)
+            if (value >= eps) cycle
             call add_candidate(x, value)
           end do
           end do
         end do
       end associate
     end subroutine
+
+    ! collect over the listed nodes only (in the order collect visits them), with its cell tests:
+    ! the same candidates in the same order, when the list holds every node collect would add.
+    ! A node listed at distance value cannot be closer than value - drop now and is not sampled
+    ! when that is at least eps.
+    subroutine collect_listed(p, op, q, oq, eps, nodes, values, drop)
+      integer, intent(in) :: p, q, nodes(:)
+      real(dp), intent(in) :: op(3), oq(3), eps, values(:), drop
+      real(dp) :: m(3,3), t(3), value, x(3), rq, slack
+      integer :: g, c, k, node, last_g, last_c
+      logical :: skip_g, skip_c
+      if (size(nodes) == 0) return
+      call side_frame(p, op, q, oq, eps, m, t, rq, slack)
+      last_g = 0
+      last_c = 0
+      skip_g = .false.
+      skip_c = .false.
+      associate(sp => shapes(shape_id(p)))
+        do k = 1, size(nodes)
+          if (values(k)-drop >= eps) cycle
+          node = nodes(k)
+          c = sp%node_cluster(node)
+          g = sp%cluster_group(c)
+          if (g /= last_g) then
+            last_g = g
+            last_c = 0
+            skip_g = far(p, q, op, oq, m, t, eps, slack, sp%group_center(:,g), sp%group_radius(g))
+          end if
+          if (skip_g) cycle
+          if (c /= last_c) then
+            last_c = c
+            skip_c = far(p, q, op, oq, m, t, eps, slack, sp%cluster_center(:,c), sp%cluster_radius(c))
+          end if
+          if (skip_c) cycle
+          call node_distance(p, op, q, m, t, rq, node, eps, value, x)
+          if (value >= eps) cycle
+          call add_candidate(x, value)
+        end do
+      end associate
+    end subroutine
+
+    ! Body-q coordinates (radii of q) of a node of p are m x node + t; slack bounds the cell
+    ! tests of collect (the distance is 1-Lipschitz; two grid pitches cover the trilinear error).
+    subroutine side_frame(p, op, q, oq, eps, m, t, rq, slack)
+      integer, intent(in) :: p, q
+      real(dp), intent(in) :: op(3), oq(3), eps
+      real(dp), intent(out) :: m(3,3), t(3), rq, slack
+      real(dp) :: rp
+      rp = bodies%radius(p)
+      slack = eps
+      m = 0
+      t = 0
+      rq = 1
+      if (q > 0) then
+        rq = bodies%radius(q)
+        m = matmul(transpose(rot(:,:,q)), rot(:,:,p))*(rp/rq)
+        t = matmul(transpose(rot(:,:,q)), op-oq)/rq
+        slack = eps+2*rq*shapes(shape_id(q))%pitch
+      end if
+    end subroutine
+
+    ! Distance (world units) of a node of p to the other surface, as sampled for candidates;
+    ! x (the node relative to i) is set when the node is closer than eps.
+    subroutine node_distance(p, op, q, m, t, rq, node, eps, value, x)
+      integer, intent(in) :: p, q, node
+      real(dp), intent(in) :: op(3), m(3,3), t(3), rq, eps
+      real(dp), intent(out) :: value, x(3)
+      associate(sp => shapes(shape_id(p)))
+        if (q > 0) then
+          call levelset_sample(shapes(shape_id(q)), matmul(m, sp%node(:,node))+t, value)
+          value = rq*value
+          if (value >= eps) return
+          x = op+bodies%radius(p)*matmul(rot(:,:,p), sp%node(:,node))
+        else
+          x = op+bodies%radius(p)*matmul(rot(:,:,p), sp%node(:,node))
+          value = floor_phi(p, x)
+        end if
+      end associate
+    end subroutine
+
+    ! A list may skip nodes only if every point outside the other grid is beyond the list
+    ! threshold (the sampled phi drops to the grid edge there).
+    logical function list_usable(i, j, eps, skin) result(usable)
+      integer, intent(in) :: i, j
+      real(dp), intent(in) :: eps, skin
+      usable = .true.
+      if (j == 0) return
+      usable = bodies%radius(j)*shapes(shape_id(j))%edge >= list_limit(j, eps, skin) .and. &
+        bodies%radius(i)*shapes(shape_id(i))%edge >= list_limit(i, eps, skin)
+    end function
+
+    ! Nodes sampled against body q (q = 0: floor) below this distance are listed.
+    real(dp) function list_limit(q, eps, skin)
+      integer, intent(in) :: q
+      real(dp), intent(in) :: eps, skin
+      list_limit = eps+skin*(1+1e-6_dp)
+      if (q > 0) list_limit = eps+shapes(shape_id(q))%lipschitz*skin*(1+1e-6_dp)
+    end function
+
+    ! The list of this pair and image from the previous call, moved here, or an empty one.
+    integer function take_list(i, j, key) result(li)
+      integer, intent(in) :: i, j
+      integer(i64), intent(in) :: key(3)
+      integer :: k
+      if (patches%nlist == size(patches%list)) call grow_lists()
+      patches%nlist = patches%nlist+1
+      li = patches%nlist
+      if (allocated(old%list_row)) then
+        if (i < size(old%list_row)) then
+          do k = old%list_row(i), old%list_row(i+1)-1
+            if (old%list(k)%j /= j) cycle
+            if (any(old%list(k)%key /= key)) cycle
+            call move_list(old%list(k), patches%list(li))
+            return
+          end do
+        end if
+      end if
+      patches%list(li)%valid = .false.
+      patches%list(li)%j = j
+      patches%list(li)%key = key
+      patches%list(li)%n = 0
+      patches%list(li)%n_i = 0
+    end function
+
+    subroutine grow_lists()
+      type(node_list_t), allocatable :: grown(:)
+      integer :: k
+      allocate(grown(2*size(patches%list)))
+      do k = 1, patches%nlist
+        call move_list(patches%list(k), grown(k))
+      end do
+      call move_alloc(grown, patches%list)
+    end subroutine
+
+    subroutine move_list(from, to)
+      type(node_list_t), intent(inout) :: from, to
+      integer, allocatable :: nodes(:)
+      real(dp), allocatable :: values(:)
+      call move_alloc(from%node, nodes)
+      call move_alloc(from%value, values)
+      to = from
+      call move_alloc(nodes, to%node)
+      call move_alloc(values, to%value)
+    end subroutine
+
+    ! True while no node of the pair has moved more than skin, relative to the other surface,
+    ! since the list was built. A node of i at r_i n in i's frame sits at
+    ! R_j^T (R_i r_i n - s) in j's (world units); its displacement is at most
+    ! |R_j^T R_i - R_j0^T R_i0| r_i bound_i + |R_j^T s - R_j0^T s0| (Frobenius norm), and
+    ! likewise for nodes of j (the transposed matrix, the same norm). On the floor the height
+    ! of the centre and the floor normal in the body frame bound it.
+    logical function current(list, i, j, s, skin, moved_i, moved_j) result(ok)
+      type(node_list_t), intent(in) :: list
+      integer, intent(in) :: i, j
+      real(dp), intent(in) :: s(3), skin
+      real(dp), intent(out) :: moved_i, moved_j
+      real(dp) :: turn
+      ok = .false.
+      moved_i = huge(1.0_dp)
+      moved_j = 0
+      if (.not. list%valid) return
+      if (list%id_i /= bodies%id(i)) return
+      if (j > 0) then
+        if (list%id_j /= bodies%id(j)) return
+        turn = norm2(matmul(transpose(rot(:,:,j)), rot(:,:,i))-matmul(transpose(list%rot_j), list%rot_i))
+        moved_i = turn*bodies%radius(i)*shapes(shape_id(i))%bound &
+          +norm2(matmul(transpose(rot(:,:,j)), s)-matmul(transpose(list%rot_j), list%s))
+        if (moved_i > skin) return
+        moved_j = turn*bodies%radius(j)*shapes(shape_id(j))%bound &
+          +norm2(matmul(transpose(rot(:,:,i)), s)-matmul(transpose(list%rot_i), list%s))
+        if (moved_j > skin) return
+      else
+        moved_i = abs(plane_distance(domain%floor, bodies%position(:,i))-list%height) &
+          +norm2(matmul(transpose(rot(:,:,i)), domain%floor%normal) &
+          -matmul(transpose(list%rot_i), domain%floor%normal))*bodies%radius(i)*shapes(shape_id(i))%bound
+        if (moved_i > skin) return
+      end if
+      ok = .true.
+    end function
+
+    ! Nodes that are, or within the skin may become, candidates (sampled distance below
+    ! list_limit; the sampled phi is lipschitz-Lipschitz across the grid and its edge).
+    subroutine build_list(list, i, j, s, eps, skin)
+      type(node_list_t), intent(inout) :: list
+      integer, intent(in) :: i, j
+      real(dp), intent(in) :: s(3), eps, skin
+      list%valid = .true.
+      list%j = j
+      list%id_i = bodies%id(i)
+      list%id_j = 0
+      list%rot_i = rot(:,:,i)
+      list%rot_j = 0
+      list%s = s
+      list%height = 0
+      list%n = 0
+      if (j > 0) then
+        list%id_j = bodies%id(j)
+        list%rot_j = rot(:,:,j)
+      else
+        list%height = plane_distance(domain%floor, bodies%position(:,i))
+      end if
+      if (.not. allocated(list%node)) allocate(list%node(64), list%value(64))
+      call gather(list, i, [0.0_dp, 0.0_dp, 0.0_dp], j, s, list_limit(j, eps, skin))
+      list%n_i = list%n
+      if (j > 0) call gather(list, j, s, i, [0.0_dp, 0.0_dp, 0.0_dp], list_limit(i, eps, skin))
+    end subroutine
+
+    ! Append, in collect's order, the nodes of p whose sampled distance to q is below limit.
+    ! Cells are skipped only when the Lipschitz bound puts all their nodes beyond it.
+    subroutine gather(list, p, op, q, oq, limit)
+      type(node_list_t), intent(inout) :: list
+      integer, intent(in) :: p, q
+      real(dp), intent(in) :: op(3), oq(3), limit
+      real(dp) :: m(3,3), t(3), value, x(3), rq, slack, lq
+      integer :: g, gc, c, k, node
+      integer, allocatable :: grown(:)
+      real(dp), allocatable :: grown_value(:)
+      call side_frame(p, op, q, oq, limit, m, t, rq, slack)
+      lq = 1
+      if (q > 0) lq = shapes(shape_id(q))%lipschitz
+      associate(sp => shapes(shape_id(p)))
+        do g = 1, sp%ngroup
+          if (beyond(p, q, op, m, t, rq, lq, limit, sp%group_center(:,g), sp%group_radius(g))) cycle
+          do gc = sp%group_start(g), sp%group_start(g+1)-1
+          c = sp%group_cluster(gc)
+          if (beyond(p, q, op, m, t, rq, lq, limit, sp%cluster_center(:,c), sp%cluster_radius(c))) cycle
+          do k = sp%cluster_start(c), sp%cluster_start(c+1)-1
+            node = sp%cluster_node(k)
+            call node_distance(p, op, q, m, t, rq, node, limit, value, x)
+            if (value >= limit) cycle
+            if (list%n == size(list%node)) then
+              allocate(grown(2*list%n), grown_value(2*list%n))
+              grown(:list%n) = list%node(:list%n)
+              grown_value(:list%n) = list%value(:list%n)
+              call move_alloc(grown, list%node)
+              call move_alloc(grown_value, list%value)
+            end if
+            list%n = list%n+1
+            list%node(list%n) = node
+            list%value(list%n) = value
+          end do
+          end do
+        end do
+      end associate
+    end subroutine
+
+    ! True if every node of p within radius (radii of p) of centre has sampled distance >= limit.
+    logical function beyond(p, q, op, m, t, rq, lq, limit, centre, radius)
+      integer, intent(in) :: p, q
+      real(dp), intent(in) :: op(3), m(3,3), t(3), rq, lq, limit, centre(3), radius
+      real(dp) :: phi
+      if (q > 0) then
+        call levelset_sample(shapes(shape_id(q)), matmul(m, centre)+t, phi)
+        beyond = rq*phi-lq*bodies%radius(p)*radius >= limit
+      else
+        beyond = floor_phi(p, op+bodies%radius(p)*matmul(rot(:,:,p), centre))-bodies%radius(p)*radius >= limit
+      end if
+    end function
 
     ! True if no node of body p within distance radius (radii of p) of centre (body-p frame)
     ! can be a candidate against body q (or the floor when q == 0).
@@ -746,7 +1075,7 @@ contains
       integer, intent(in) :: cell(3)
       integer(i64) :: key
       key = int(cell(1), i64)*73856093_i64+int(cell(2), i64)*19349663_i64+int(cell(3), i64)*83492791_i64
-      bucket = int(modulo(key, int(nbucket, i64)))
+      bucket = int(iand(key, int(nbucket-1, i64)))   ! nbucket is a power of two: modulo
     end function
 
     ! phi and world gradient of body i and of the other surface at x (relative to i).

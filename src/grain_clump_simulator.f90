@@ -108,7 +108,8 @@ contains
       error='[levelset] requires level-set (GRAINLS1) shape files.'
       return
     end if
-    lset=levelset_settings_t(cfg%levelset_patch_ratio,cfg%levelset_contact_radius_ratio,cfg%levelset_search_margin)
+    lset=levelset_settings_t(cfg%levelset_patch_ratio,cfg%levelset_contact_radius_ratio,cfg%levelset_search_margin, &
+      cfg%levelset_list_skin)
     bound=maxval(shapes%bound)
     ntotal=size(cfg%radii)
     if (cfg%deposition%mode/='explicit') ntotal=cfg%deposition%count
@@ -304,6 +305,8 @@ contains
       k,kinetic,overlap,residual,error,translation,rotation,'total')
     if (levelset) then
       print '(a,i0,a,i0,3a)', 'Level-set bodies: ',n,' bodies, ',ns,' shapes; status=',status
+      if (lset%list_skin>0) print '(a,i0,a,i0)', 'Level-set node lists: built ',patches%lists_built, &
+        ', kept ',patches%lists_kept
     else
       print '(a,i0,a,i0,3a)', 'Rigid clumps: ',n,' bodies, ',ns,' shapes; status=',status
     end if

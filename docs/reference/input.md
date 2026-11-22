@@ -30,7 +30,7 @@ GRAIN の入力 TOML で指定できる全キーを、節ごとにまとめて�
 | [`[adhesion]`](#adhesion) | 任意 | 付着 |
 | [`[deposition]`](#deposition) | 粒子を生成するとき | 堆積の手順と静止判定 |
 | [`[vibration]`](#vibration) | 任意 | 箱・床の並進振動 |
-| [`[levelset]`](#levelset) | 任意（level-set 剛体のとき） | 接点のまとめ方、仮想接触球、候補の余白 |
+| [`[levelset]`](#levelset) | 任意（level-set 剛体のとき） | 接点のまとめ方、仮想接触球、候補の余白、表面点の一覧 |
 | [`[output]`](#output) | 任意 | 出力ファイル |
 | [`[checkpoint]`](#checkpoint) | 任意 | checkpoint の保存と再開 |
 
@@ -239,6 +239,7 @@ level-set 剛体（`GRAINLS1` の形状ファイル）のときだけ指定で�
 | `patch_ratio` | 実数 | — | `0.2` | 同じ組の接点がこの比 × 小さい方の半径より近ければ一つの接触として一定付着の Fc を分け合う。接線ばねの履歴は接点が `patch_ratio`/4 以内にとどまる間だけ引き継ぐ。正 |
 | `contact_radius_ratio` | 実数 | — | `1.0` | 各接点の Hertz・Mindlin に使う仮想球の半径（この比 × 剛体の半径）。`search_margin` の2倍以上 |
 | `search_margin` | 実数 | — | `0.02` | 相手の表面からこの比 × 小さい方の半径より近い表面点を接点の候補にする。正 |
+| `list_skin` | 実数 | — | `0.01` | 組ごとの表面点の一覧を作り直すまでに許す2物体の相対的な動き（この比 × 小さい方の半径）。結果は変えず速さだけを変える。`0` で一覧を使わず毎 step すべての点を調べる。0 以上 |
 
 ## [output]
 

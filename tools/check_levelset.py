@@ -10,6 +10,7 @@ compact-01, elongated-04 and flat-01 are used. The level-set sphere is built her
 import csv
 import math
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -83,6 +84,7 @@ diagnostics_file="diagnostics.csv"
 '''
         (directory / "grain.toml").write_text(config)
         result = subprocess.run([EXE, directory / "grain.toml"], capture_output=True, text=True, cwd=directory)
+        (directory / "stdout.txt").write_text(result.stdout)
         if not success:
             self.assertNotEqual(result.returncode, 0, result.stdout)
             return result.stdout + result.stderr
@@ -212,6 +214,44 @@ diagnostics_file="diagnostics.csv"
         self.assertAlmostEqual(sum(float(c["fn_n"]) for c in contacts) / (m * g), 1.0, delta=0.25)
         self.assertTrue(0.6 < rows[0]["z"] < 0.8)                # lying on the floor, not sunk
 
+    # --- node lists (list_skin) change the cost, never the result ---
+    def test_node_lists_do_not_change_results(self):
+        # Eight Apollo bodies in a periodic box fall, cross the boundary, stick (constant adhesion)
+        # and pile on the floor. Outputs with node lists (default and a wide skin) must be
+        # byte-identical to scanning every node of every pair each step (list_skin = 0).
+        positions = ("[[1.5,1.5,1.8],[5.5,1.5,1.9],[1.5,5.5,2.0],[5.5,5.5,1.8],"
+                     "[3.5,3.5,4.6],[7.5,3.5,4.8],[3.5,7.5,4.7],[7.5,7.5,4.6]]")
+        velocities = ("[[1.0,0.0,0.0],[0.0,-1.0,0.0],[-0.8,0.3,0.0],[0.0,0.0,0.0],"
+                      "[0.5,0.5,-0.5],[-1.0,0.0,0.0],[0.0,0.8,-0.3],[0.3,-0.3,0.0]]")
+        omega = ("[[0.0,0.0,1.0],[0.5,0.0,0.0],[0.0,0.5,0.0],[0.0,0.0,0.0],"
+                 "[0.3,0.3,0.0],[0.0,0.0,-0.5],[0.2,0.0,0.4],[0.0,0.0,0.0]]")
+        orientations = ("[[1.0,0.0,0.0,0.0],[0.8,0.6,0.0,0.0],[0.8,0.0,0.6,0.0],[0.6,0.0,0.0,0.8],"
+                        "[0.5,0.5,0.5,0.5],[0.0,1.0,0.0,0.0],[0.8,0.0,0.0,-0.6],[0.6,0.8,0.0,0.0]]")
+        m = 4 * math.pi / 3
+        material = MATERIAL.format(young=1e6, e=0.5, mu=0.5) + \
+            f'[adhesion]\nmodel="constant"\npull_off_force={2 * m * 16.2}\n'
+        outputs = ("particles.csv", "contacts.csv", "diagnostics.csv", "summary.json")
+        results = {}
+        for skin in ("0", None, "0.03"):
+            name = f"lists-{skin or 'default'}"
+            self.run_case(name, ["compact-01.levelset", "elongated-04.levelset", "flat-01.levelset"],
+                          ids="[1,2,3,1,2,3,1,2]", positions=positions, velocities=velocities, omega=omega,
+                          orientations=orientations, steps=8000, dt=1e-4, gravity="[0.0,0.0,-16.2]",
+                          domain="lengths=[8.0,8.0,0.0]\nperiodic_axes=['x','y']\nfloor_offset=0.0",
+                          material=material, extra=f"[levelset]\nlist_skin={skin}" if skin else "")
+            results[name] = {f: (self.root / name / f).read_bytes() for f in outputs}
+        with (self.root / "lists-0" / "contacts.csv").open() as f:
+            self.assertGreater(len(list(csv.DictReader(f))), 8)  # a pile with contacts
+        self.assertNotIn("node lists", (self.root / "lists-0" / "stdout.txt").read_text())
+        for name in ("lists-default", "lists-0.03"):
+            used = re.search(r"node lists: built (\d+), kept (\d+)", (self.root / name / "stdout.txt").read_text())
+            self.assertIsNotNone(used, name)
+            self.assertGreater(int(used.group(1)), 0)            # lists were built ...
+            self.assertGreater(int(used.group(2)), int(used.group(1)))   # ... and mostly reused
+        for name in ("lists-default", "lists-0.03"):
+            for f in outputs:
+                self.assertEqual(results[name][f], results["lists-0"][f], f"{name} {f}")
+
     # --- rejected settings ---
     def test_rejections(self):
         pair = dict(positions="[[0.0,0.0,3.0],[3.0,0.0,3.0]]", velocities="[[0.0,0.0,0.0],[0.0,0.0,0.0]]",
@@ -230,6 +270,9 @@ diagnostics_file="diagnostics.csv"
         out = self.run_case("ls-bad", ["sphere.levelset"], success=False, extra="[levelset]\nsearch_margin=-1",
                             **one)
         self.assertIn("positive", out)
+        out = self.run_case("ls-skin", ["sphere.levelset"], success=False, extra="[levelset]\nlist_skin=-0.01",
+                            **one)
+        self.assertIn("zero or positive", out)
         out = self.run_case("ls-restart", ["sphere.levelset"], success=False,
                             extra='[checkpoint]\nfile="checkpoint.bin"', **one)
         self.assertIn("checkpoints", out)

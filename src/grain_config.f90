@@ -34,6 +34,8 @@ module grain_config
     logical :: levelset_given = .false.
     real(dp) :: levelset_patch_ratio = 0.2_dp, levelset_contact_radius_ratio = 1.0_dp
     real(dp) :: levelset_search_margin = 0.02_dp
+    ! Node-list skin in body radii (0: scan all nodes every step); does not change results.
+    real(dp) :: levelset_list_skin = 0.01_dp
     character(len=:), allocatable :: particles_file
     character(len=:), allocatable :: contacts_file
     character(len=:), allocatable :: diagnostics_file, summary_file
@@ -396,8 +398,8 @@ contains
     end if
     call get_section(table,'levelset',section,error)
     if (allocated(error)) return
-    call check_keys(section,[character(len=24) :: 'patch_ratio','contact_radius_ratio','search_margin'], &
-      'levelset.',error)
+    call check_keys(section,[character(len=24) :: 'patch_ratio','contact_radius_ratio','search_margin', &
+      'list_skin'],'levelset.',error)
     if (allocated(error)) return
     if (section%has_key('patch_ratio')) &
       call read_real(section,'patch_ratio','levelset.patch_ratio',config%levelset_patch_ratio,error)
@@ -405,7 +407,13 @@ contains
       'levelset.contact_radius_ratio',config%levelset_contact_radius_ratio,error)
     if (section%has_key('search_margin')) &
       call read_real(section,'search_margin','levelset.search_margin',config%levelset_search_margin,error)
+    if (section%has_key('list_skin')) &
+      call read_real(section,'list_skin','levelset.list_skin',config%levelset_list_skin,error)
     if (allocated(error)) return
+    if (config%levelset_list_skin < 0) then
+      error = 'levelset.list_skin must be zero or positive.'
+      return
+    end if
     if (config%levelset_patch_ratio <= 0 .or. config%levelset_contact_radius_ratio <= 0 .or. &
         config%levelset_search_margin <= 0) then
       error = 'levelset.patch_ratio, contact_radius_ratio and search_margin must be positive.'
