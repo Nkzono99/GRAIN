@@ -68,6 +68,13 @@ def add_parser(commands):
     convert.add_argument("--display-faces", type=int, default=400)
     convert.add_argument("--source", help="source URL or DOI for a new input")
     convert.add_argument("--license-file", type=Path, help="terms to retain for a new input")
+    levelset = sub.add_parser("levelset", help="build level-set (GRAINLS1) shapes from bundled models (needs scipy)")
+    levelset.add_argument("model", help="model ID (e.g. compact-01) or all")
+    levelset.add_argument("--output", type=Path, required=True)
+    levelset.add_argument("--pitch", type=float, default=0.02, help="grid pitch in equivalent radii")
+    levelset.add_argument("--margin", type=float, default=0.1, help="grid margin around the surface")
+    levelset.add_argument("--spacing", type=float, default=0.05, help="surface node spacing")
+    levelset.add_argument("--processes", type=int, default=1)
 
 
 def dispatch(args):
@@ -82,6 +89,10 @@ def dispatch(args):
                       f"{entry['table_diameter_um']:20.3f}  {entry['fitting']['spheres']}")
     elif args.model_command == "export":
         print(export_models(args.output, args.model))
+    elif args.model_command == "levelset":
+        from .levelset import build_library
+        print(build_library(args.output, args.model, pitch=args.pitch, margin=args.margin,
+                            spacing=args.spacing, processes=args.processes))
     else:
         from .shape_conversion import convert_stl
         convert_stl(args.input, args.output, units=args.units, spheres=args.spheres,

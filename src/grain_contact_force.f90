@@ -16,7 +16,7 @@ module grain_contact_force
   use grain_microslip, only: microslip_force
   implicit none
   private
-  public :: contact_model_t, contact_coefficients, update_forces
+  public :: contact_model_t, contact_coefficients, update_forces, evaluate_contact
 
   type :: contact_model_t
     character(len=8) :: normal = 'none'

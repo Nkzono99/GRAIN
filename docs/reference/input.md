@@ -30,6 +30,7 @@ GRAIN の入力 TOML で指定できる全キーを、節ごとにまとめて�
 | [`[adhesion]`](#adhesion) | 任意 | 付着 |
 | [`[deposition]`](#deposition) | 粒子を生成するとき | 堆積の手順と静止判定 |
 | [`[vibration]`](#vibration) | 任意 | 箱・床の並進振動 |
+| [`[levelset]`](#levelset) | 任意（level-set 剛体のとき） | 接点のまとめ方、仮想接触球、候補の余白 |
 | [`[output]`](#output) | 任意 | 出力ファイル |
 | [`[checkpoint]`](#checkpoint) | 任意 | checkpoint の保存と再開 |
 
@@ -85,8 +86,8 @@ GRAIN の入力 TOML で指定できる全キーを、節ごとにまとめて�
 
 | キー | TOML 型 | 単位 | 既定値・必須条件 | 内容・制約 |
 |---|---|---|---|---|
-| `shape_file` | 文字列（パス） | — | 未指定 | 全粒子で使う単一の clump ファイルのパス |
-| `shape_files` | 文字列配列 | — | 未指定 | 形状ライブラリを構成する clump ファイルのパス。1 件以上、解決後の各パスは最大 1024 文字 |
+| `shape_file` | 文字列（パス） | — | 未指定 | 全粒子で使う単一の形状ファイル（clump `GRAINCLUMP1` または level-set `GRAINLS1`）のパス |
+| `shape_files` | 文字列配列 | — | 未指定 | 形状ライブラリを構成する形状ファイルのパス。1 件以上、解決後の各パスは最大 1024 文字。形式は先頭で判別し、clump と level-set は混ぜられない |
 | `shape_ids` | 整数配列 | — | 形状番号を 1 から順に繰り返す | 粒子ごとの形状番号（1 からライブラリの形状数まで）。要素数は `positions` の行数または `count` |
 
 非球形剛体を使うときは `shape_file` または `shape_files` の一方を指定します。
@@ -98,6 +99,9 @@ clump 寸法に掛ける倍率 [m] で、同梱の実測 clump では体積等�
 静止判定は `kinetic_scope = "total"` を使い、転がり抵抗・checkpoint は省略します。付着は `constant` だけです。
 `[vibration]` は `settle` と明示配置で真球と同じく使えます。
 設定例は [非球形剛体](../guide/rigid-clumps.md) にあります。
+level-set 剛体（実測表面の距離場で接触する剛体）は同じキーで指定し、制約も clump と同じです
+（付着は `constant`、`clump_merge_ratio` の代わりに `[levelset].patch_ratio`）。
+[実測形状のまま接触させる](../guide/levelset-bodies.md) を参照してください。
 
 ### 明示配置
 
@@ -181,7 +185,7 @@ clump 寸法に掛ける倍率 [m] で、同梱の実測 clump では体積等�
 | `model` | 文字列 | — | 節あり: `"constant"`、節なし: 無効 | `"none"`, `"constant"`, `"jkr"` |
 | `pull_off_force` | 実数 | N | `constant` で必須 | 一定付着の引き剥がし力 Fc > 0。`constant` 専用 |
 | `work_of_adhesion` | 実数 | J/m² | `jkr` で必須 | JKR の分離仕事 W > 0（同種面では表面エネルギーの 2 倍）。`jkr` 専用 |
-| `clump_merge_ratio` | 実数 | — | `0.3` | 非球形剛体と `constant` 専用。同じ剛体の組の代理球の接点が、この比 × 小さい方の剛体の `radius` より近ければ一つの接点として Fc を分け合う（0 以上、0 で代理球の接点ごとに Fc） |
+| `clump_merge_ratio` | 実数 | — | `0.3` | 球の集合の非球形剛体（clump）と `constant` 専用（level-set 剛体では `[levelset].patch_ratio`）。同じ剛体の組の代理球の接点が、この比 × 小さい方の剛体の `radius` より近ければ一つの接点として Fc を分け合う（0 以上、0 で代理球の接点ごとに Fc） |
 
 JKR は `normal = "hertz"` と組み合わせます。引き剥がし力は `1.5 π W R*` です。
 
@@ -225,6 +229,16 @@ x/y 周期境界、`+z` を向いた水平の床、鉛直下向きの重力が�
 | `ramp_cycles` | 整数 | — | `2` | 両端それぞれの包絡線の周期数 |
 
 `cycles` と `ramp_cycles` は 1 以上の整数で、`cycles >= 2 * ramp_cycles`、1 周期あたり 20 step 以上が必要です。`rain` とは組み合わせられません。
+
+## [levelset]
+
+level-set 剛体（`GRAINLS1` の形状ファイル）のときだけ指定できます。長さは剛体の `radius`（体積等価半径）を単位とします。
+
+| キー | TOML 型 | 単位 | 既定値・必須条件 | 内容・制約 |
+|---|---|---|---|---|
+| `patch_ratio` | 実数 | — | `0.2` | 同じ組の接点がこの比 × 小さい方の半径より近ければ一つの接触として一定付着の Fc を分け合う。接線ばねの履歴は接点が `patch_ratio`/4 以内にとどまる間だけ引き継ぐ。正 |
+| `contact_radius_ratio` | 実数 | — | `1.0` | 各接点の Hertz・Mindlin に使う仮想球の半径（この比 × 剛体の半径）。`search_margin` の2倍以上 |
+| `search_margin` | 実数 | — | `0.02` | 相手の表面からこの比 × 小さい方の半径より近い表面点を接点の候補にする。正 |
 
 ## [output]
 

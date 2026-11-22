@@ -29,6 +29,11 @@ module grain_config
     character(len=:), allocatable :: shape_file
     character(len=1024), allocatable :: shape_files(:)
     integer, allocatable :: shape_ids(:)
+    ! Level-set bodies (GRAINLS1 shape files): patch grouping, virtual contact radius and
+    ! candidate search margin, the latter two in body radii ([levelset] table).
+    logical :: levelset_given = .false.
+    real(dp) :: levelset_patch_ratio = 0.2_dp, levelset_contact_radius_ratio = 1.0_dp
+    real(dp) :: levelset_search_margin = 0.02_dp
     character(len=:), allocatable :: particles_file
     character(len=:), allocatable :: contacts_file
     character(len=:), allocatable :: diagnostics_file, summary_file
@@ -114,7 +119,7 @@ contains
     integer :: stat, n, i
 
     call check_keys(table, [character(len=16) :: 'run', 'domain', 'particles', 'output', &
-      'material', 'contact', 'rolling', 'adhesion', 'deposition', 'checkpoint', 'vibration'], '', error)
+      'material', 'contact', 'rolling', 'adhesion', 'deposition', 'checkpoint', 'vibration', 'levelset'], '', error)
     if (allocated(error)) return
 
     call get_section(table, 'run', section, error)
@@ -323,6 +328,8 @@ contains
     if (allocated(error)) return
     if (table%has_key('vibration')) call read_vibration_settings(table,config,error)
     if (allocated(error)) return
+    if (table%has_key('levelset')) call read_levelset_settings(table,config,error)
+    if (allocated(error)) return
     ! Bind checkpoints to every physical/deposition setting; output paths,
     ! restart controls and the final step limit may change on continuation.
     call table%delete('output')
@@ -377,6 +384,37 @@ contains
       error = 'vibration end time must be finite.'
     if (config%deposition%mode == 'rain') error = 'vibration currently supports settle, settle_then_adhere or explicit particles.'
   end subroutine read_vibration_settings
+
+  subroutine read_levelset_settings(table,config,error)
+    type(toml_table), intent(inout) :: table
+    type(config_t), intent(inout) :: config
+    character(len=:), allocatable, intent(inout) :: error
+    type(toml_table), pointer :: section
+    if (len(config%shape_file) == 0 .and. size(config%shape_files) == 0) then
+      error = '[levelset] applies only to level-set bodies (particles.shape_file or shape_files).'
+      return
+    end if
+    call get_section(table,'levelset',section,error)
+    if (allocated(error)) return
+    call check_keys(section,[character(len=24) :: 'patch_ratio','contact_radius_ratio','search_margin'], &
+      'levelset.',error)
+    if (allocated(error)) return
+    if (section%has_key('patch_ratio')) &
+      call read_real(section,'patch_ratio','levelset.patch_ratio',config%levelset_patch_ratio,error)
+    if (section%has_key('contact_radius_ratio')) call read_real(section,'contact_radius_ratio', &
+      'levelset.contact_radius_ratio',config%levelset_contact_radius_ratio,error)
+    if (section%has_key('search_margin')) &
+      call read_real(section,'search_margin','levelset.search_margin',config%levelset_search_margin,error)
+    if (allocated(error)) return
+    if (config%levelset_patch_ratio <= 0 .or. config%levelset_contact_radius_ratio <= 0 .or. &
+        config%levelset_search_margin <= 0) then
+      error = 'levelset.patch_ratio, contact_radius_ratio and search_margin must be positive.'
+      return
+    end if
+    if (config%levelset_contact_radius_ratio < 2*config%levelset_search_margin) &
+      error = 'levelset.contact_radius_ratio must be at least twice search_margin.'
+    config%levelset_given = .true.
+  end subroutine read_levelset_settings
 
   subroutine resolve_path(filename,path)
     character(len=*), intent(in) :: filename
