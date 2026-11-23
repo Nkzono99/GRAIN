@@ -309,6 +309,7 @@ contains
         ', kept ',patches%lists_kept
       print '(a,i0,a,es10.3)', 'Level-set contacts found late (force from an offset): ',patches%late, &
         ', largest offset / radius ',patches%max_offset
+      print '(a,i0)', 'Level-set contact searches dropped for leaving a distance grid: ',patches%off_grid
     else
       print '(a,i0,a,i0,3a)', 'Rigid clumps: ',n,' bodies, ',ns,' shapes; status=',status
     end if

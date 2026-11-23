@@ -11,7 +11,9 @@
 ! that touch at the contact point, evaluated by the sphere contact law. A contact first
 ! found deeper than the bodies approached in the step (an asperity finer than the surface
 ! nodes, found late) starts its force at that overlap (offset), so that finding it never
-! adds elastic energy.
+! adds elastic energy. The search for a contact point stays where both distance grids hold the
+! B-spline field: outside a grid the distance is only a lower bound (box distance + margin), which
+! can make points far from either surface look overlapping; no true contact point lies there.
 ! Node lists (list_skin > 0): for each pair, the nodes that may become candidates while the
 ! bodies move less than list_skin relative to each other are kept, and only they are
 ! sampled until then. The candidates, and so the results, are those of a full scan.
@@ -92,6 +94,7 @@ module grain_levelset
     ! Overlap at which the force of a contact starts (0 unless found late; never grows).
     real(dp), allocatable :: offset(:)
     integer(i64) :: late = 0                      ! contacts found late (offset set at birth)
+    integer(i64) :: off_grid = 0                  ! searches dropped for leaving a distance grid
     real(dp) :: max_offset = 0                    ! largest offset / smaller body radius so far
     integer :: nlist = 0
     integer, allocatable :: list_row(:)           ! CSR by body i
@@ -293,6 +296,15 @@ contains
     phi = s
     grad = [sx, sy, sz]/shape%pitch
   end subroutine
+
+  ! True where levelset_smooth uses the B-spline field (not the trilinear or out-of-grid fallback).
+  pure logical function smooth_region(shape, q) result(inside)
+    type(levelset_shape_t), intent(in) :: shape
+    real(dp), intent(in) :: q(3)
+    real(dp) :: u(3)
+    u = (q-shape%origin)/shape%pitch
+    inside = .not. (any(u < 1) .or. any(u > real(shape%n-3, dp)))
+  end function
 
   subroutine build_clusters(shape)
     type(levelset_shape_t), intent(inout) :: shape
@@ -591,7 +603,7 @@ contains
       real(dp), allocatable :: found(:,:), found_depth(:)
       integer, allocatable :: label(:)
       integer :: c, d, m, l, k, nfound, o, cell(3), li
-      logical :: seed, changed
+      logical :: seed, changed, ok
       eps = settings%search_margin*bodies%radius(i)
       link = settings%patch_ratio*bodies%radius(i)
       near = shapes(shape_id(i))%spacing*bodies%radius(i)
@@ -645,8 +657,12 @@ contains
             if (any(old%item(k)%key /= key)) cycle
             if (nfound == size(found_depth)) exit
             x = bodies%radius(i)*matmul(rot(:,:,i), old%anchor(:,k))
-            call refine(i, j, s, x, pa, ga, pb, gb)
-            call keep(found, found_depth, nfound, merge, x, -(pa+pb))
+            call refine(i, j, s, x, pa, ga, pb, gb, ok)
+            if (ok) then
+              call keep(found, found_depth, nfound, merge, x, -(pa+pb))
+            else
+              patches%off_grid = patches%off_grid+1
+            end if
           end do
         end if
       end if
@@ -674,8 +690,12 @@ contains
         ! shallower contact is a minimum of its own (the same minimum is merged by keep).
         if (nfound == size(found_depth)) exit
         x = cand(:,c)
-        call refine(i, j, s, x, pa, ga, pb, gb)
-        call keep(found, found_depth, nfound, merge, x, -(pa+pb))
+        call refine(i, j, s, x, pa, ga, pb, gb, ok)
+        if (ok) then
+          call keep(found, found_depth, nfound, merge, x, -(pa+pb))
+        else
+          patches%off_grid = patches%off_grid+1
+        end if
       end do
       if (nfound == 0) return
       ! Constant adhesion: contacts of this pair closer than link (single linkage) share one
@@ -698,7 +718,7 @@ contains
       end do
       do m = 1, nfound
         point = found(:,m)
-        call evaluate_pair(i, j, s, point, pa, ga, pb, gb)
+        call evaluate_pair(i, j, s, point, pa, ga, pb, gb, ok)
         if (j > 0) then
           normal = gb-ga
         else
@@ -1087,16 +1107,22 @@ contains
     end function
 
     ! phi and world gradient of body i and of the other surface at x (relative to i).
-    subroutine evaluate_pair(i, j, s, x, pa, ga, pb, gb)
+    ! inside: x lies where both grids hold the B-spline field (see smooth_region).
+    subroutine evaluate_pair(i, j, s, x, pa, ga, pb, gb, inside)
       integer, intent(in) :: i, j
       real(dp), intent(in) :: s(3), x(3)
       real(dp), intent(out) :: pa, ga(3), pb, gb(3)
-      real(dp) :: g(3)
-      call levelset_smooth(shapes(shape_id(i)), matmul(transpose(rot(:,:,i)), x)/bodies%radius(i), pa, g)
+      logical, intent(out) :: inside
+      real(dp) :: g(3), q(3)
+      q = matmul(transpose(rot(:,:,i)), x)/bodies%radius(i)
+      inside = smooth_region(shapes(shape_id(i)), q)
+      call levelset_smooth(shapes(shape_id(i)), q, pa, g)
       pa = bodies%radius(i)*pa
       ga = matmul(rot(:,:,i), g)
       if (j > 0) then
-        call levelset_smooth(shapes(shape_id(j)), matmul(transpose(rot(:,:,j)), x-s)/bodies%radius(j), pb, g)
+        q = matmul(transpose(rot(:,:,j)), x-s)/bodies%radius(j)
+        inside = inside .and. smooth_region(shapes(shape_id(j)), q)
+        call levelset_smooth(shapes(shape_id(j)), q, pb, g)
         pb = bodies%radius(j)*pb
         gb = matmul(rot(:,:,j), g)
       else
@@ -1106,22 +1132,25 @@ contains
     end subroutine
 
     ! Local minimum of phi_i + phi_other in the plane normal to the contact, kept at the
-    ! middle of the overlap (phi_i = phi_other) along the normal.
-    subroutine refine(i, j, s, x, pa, ga, pb, gb)
+    ! middle of the overlap (phi_i = phi_other) along the normal. Trial points outside either
+    ! grid's B-spline field are refused; ok is false if the start or a recentred point is outside.
+    subroutine refine(i, j, s, x, pa, ga, pb, gb, ok)
       integer, intent(in) :: i, j
       real(dp), intent(in) :: s(3)
       real(dp), intent(inout) :: x(3)
       real(dp), intent(out) :: pa, ga(3), pb, gb(3)
+      logical, intent(out) :: ok
       real(dp) :: normal(3), grad(3), tangent(3), alpha, g, xt(3), pat, gat(3), pbt, gbt(3), shift_along, scale
       real(dp) :: x_prev(3), t_prev(3), sv(3), yv(3)
       integer :: iteration, back
-      logical :: accepted
+      logical :: accepted, inside
       ! First step: Newton for two touching spheres of radius scale (tangential curvature of
       ! phi_i + phi_j about 2/scale); later steps: Barzilai-Borwein, with Armijo backtracking.
       scale = bodies%radius(i)
       if (j > 0) scale = min(scale, bodies%radius(j))
       alpha = 0.5_dp*scale
-      call evaluate_pair(i, j, s, x, pa, ga, pb, gb)
+      call evaluate_pair(i, j, s, x, pa, ga, pb, gb, ok)
+      if (.not. ok) return
       do iteration = 1, 30
         normal = gb-ga
         if (norm2(normal) <= epsilon(1.0_dp)) exit
@@ -1129,7 +1158,8 @@ contains
         shift_along = 0.5_dp*(pa-pb)
         if (abs(shift_along) > 1e-12_dp*scale) then
           x = x+shift_along*normal
-          call evaluate_pair(i, j, s, x, pa, ga, pb, gb)
+          call evaluate_pair(i, j, s, x, pa, ga, pb, gb, ok)
+          if (.not. ok) return
         end if
         g = pa+pb
         grad = ga+gb
@@ -1146,8 +1176,8 @@ contains
         accepted = .false.
         do back = 1, 12
           xt = x-alpha*tangent
-          call evaluate_pair(i, j, s, xt, pat, gat, pbt, gbt)
-          if (pat+pbt < g-1e-4_dp*alpha*sum(tangent**2)) then
+          call evaluate_pair(i, j, s, xt, pat, gat, pbt, gbt, inside)
+          if (inside .and. pat+pbt < g-1e-4_dp*alpha*sum(tangent**2)) then
             x = xt; pa = pat; ga = gat; pb = pbt; gb = gbt
             accepted = .true.
             exit
