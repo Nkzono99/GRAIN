@@ -6,12 +6,15 @@ module grain_tribocharging
   use grain_kinds, only: dp, i64, pi
   use grain_particles, only: particles_t
   use grain_contacts, only: contacts_t
-  use tribocharging, only: da_surface, da_transfer, da_uniform_count, init_da_surface, da_patch_count, &
-    da_expected, da_sample, da_apply, sphere_area, pair_contact_field, repelled_probabilities, &
-    breakdown_adjustment, breakdown_upper, breakdown_lower, breakdown_stochastic, elementary_charge, eps0
+  use grain_domain, only: domain_t
+  use grain_cells, only: cells_t
+  use grain_electrostatics, only: coulomb_cutoff, build_field_cells, local_contact_field
+  use tribocharging, only: da_model, da_surface, da_uniform_count, init_da_surface, da_exchange, da_discharge, &
+    sphere_area, pair_contact_field, breakdown_upper, breakdown_lower, breakdown_stochastic, &
+    elementary_charge, eps0
   implicit none
   private
-  public :: tribocharging_t, initialize_tribocharging, tribocharge_step, event_uniforms
+  public :: tribocharging_t, initialize_tribocharging, tribocharge_step, event_uniforms, kernel_model
 
   type :: tribocharging_t
     character(len=16) :: model = 'none'   ! 'none' or 'donor_acceptor'
@@ -27,6 +30,9 @@ module grain_tribocharging
     real(dp) :: breakdown_field = 0.0_dp  ! E_bd [V/m], 0: no discharge
     character(len=16) :: breakdown = 'stochastic'       ! 'upper', 'lower' or 'stochastic'
     character(len=16) :: area_increment = 'new_maximum' ! or 'any_increase'
+    character(len=8) :: field = 'pair'    ! 'pair': the two bodies; 'local': all charges within cutoff
+    logical :: coulomb_force = .false.    ! Coulomb forces between particles within cutoff
+    real(dp) :: cutoff = 0.0_dp           ! [m]; 0: five times the largest radius
     logical :: floor_exchange = .true.
     real(dp) :: floor_donor_fraction = 0.0_dp, floor_acceptor_fraction = 0.0_dp
     ! Net charge handed to the fixed floor [C]; particles + floor is conserved.
@@ -37,6 +43,27 @@ module grain_tribocharging
   integer, parameter :: max_batches = 64
 
 contains
+
+  ! Kernel parameters of the configured model.
+  pure function kernel_model(settings) result(model)
+    type(tribocharging_t), intent(in) :: settings
+    type(da_model) :: model
+    model%site_length = settings%site_length
+    model%patch_length = settings%patch_length
+    model%transfer_probability = settings%transfer_probability
+    model%carrier_charge = real(settings%carrier_sign, dp)*elementary_charge
+    model%repelling_field = settings%repelling_field
+    model%breakdown_field = settings%breakdown_field
+    model%stochastic = settings%stochastic
+    select case (settings%breakdown)
+    case ('upper')
+      model%breakdown = breakdown_upper
+    case ('lower')
+      model%breakdown = breakdown_lower
+    case default
+      model%breakdown = breakdown_stochastic
+    end select
+  end function kernel_model
 
   ! Allocate or extend the per-particle state. Particles without state (the
   ! initial set, or grains just inserted by rain) start neutral and unused.
@@ -72,31 +99,40 @@ contains
 
   ! Call once per completed DEM step, after the forces (and therefore the
   ! contact areas) of the new configuration are known. Charge is exchanged
-  ! over newly formed contact area, in whole patches. With area_increment =
-  ! 'new_maximum' only area beyond the largest value this contact has reached
-  ! counts, so that load fluctuations of a resting contact exchange nothing;
-  ! 'any_increase' counts every growth of the area, as in Zhang et al. (2024),
-  ! Eq. 11. Both give the same result for a single approach and separation,
-  ! independent of the time step.
-  subroutine tribocharge_step(settings, step, particles, contacts)
+  ! over newly formed contact area. With area_increment = 'new_maximum' only
+  ! area beyond the largest value this contact has reached counts, so that
+  ! load fluctuations of a resting contact exchange nothing; 'any_increase'
+  ! counts every growth of the area, as in Zhang et al. (2024), Eq. 11. The
+  ! deterministic model uses all new area; the stochastic one whole patches,
+  ! carrying the remainder to later steps. Then the contact field is checked
+  ! against the breakdown strength (Eqs. 14-16).
+  subroutine tribocharge_step(settings, step, particles, contacts, domain, error)
     type(tribocharging_t), intent(inout) :: settings
     integer(i64), intent(in) :: step
     type(particles_t), intent(inout) :: particles
     type(contacts_t), intent(inout) :: contacts
+    type(domain_t), intent(in) :: domain
+    character(len=:), allocatable, intent(out) :: error
+    type(da_model) :: model
     type(da_surface) :: si, sj
-    type(da_transfer) :: transfer
-    real(dp) :: patch_area, sites_per_patch, area, pending, patches, alpha_ij, alpha_ji, dq, carrier
-    real(dp) :: uniforms(da_uniform_count), draw(1), ri, rj, qj, field_per_carrier, batch, remaining
-    integer :: i, j, k, batches, b, mode, id_j
+    type(cells_t) :: cells
+    real(dp) :: area, pending, dq, used, field, cutoff, patch_area, floor_sites
+    real(dp) :: uniforms(da_uniform_count), draw(1), ri, rj, field_per_carrier, part
+    integer :: i, j, k, batches, b, id_j
+    logical :: local
 
     if (settings%model == 'none') return
     call initialize_tribocharging(settings, particles)
+    model = kernel_model(settings)
     patch_area = settings%patch_length**2
-    sites_per_patch = max(1.0_dp, anint((settings%patch_length/settings%site_length)**2))
-    carrier = real(settings%carrier_sign, dp)*elementary_charge
-    mode = breakdown_stochastic
-    if (settings%breakdown == 'upper') mode = breakdown_upper
-    if (settings%breakdown == 'lower') mode = breakdown_lower
+    if (.not. model%stochastic) patch_area = 0.0_dp
+    floor_sites = huge(1.0_dp)/4
+    local = settings%field == 'local'
+    if (local) then
+      cutoff = coulomb_cutoff(settings%cutoff, particles)
+      call build_field_cells(particles, domain, cutoff+maxval(particles%radius), cells, error)
+      if (allocated(error)) return
+    end if
     do k = 1, contacts%n
       i = contacts%item(k)%i
       j = contacts%item(k)%j
@@ -112,53 +148,34 @@ contains
       if (settings%area_increment == 'any_increase' .and. area < contacts%item(k)%area_charged) &
         contacts%item(k)%area_charged = area
       pending = area - contacts%item(k)%area_charged
-      if (pending >= patch_area) then
-        patches = da_patch_count(pending, settings%patch_length)
-        contacts%item(k)%area_charged = contacts%item(k)%area_charged + patches*patch_area
-        si%sites = sphere_area(ri)/settings%site_length**2
-        si%donors = particles%donors(i)
-        si%acceptors = particles%acceptors(i)
+      if (pending > 0.0_dp .and. pending >= patch_area) then
+        si = da_surface(sphere_area(ri)/settings%site_length**2, particles%donors(i), particles%acceptors(i))
         if (j > 0) then
-          sj%sites = sphere_area(rj)/settings%site_length**2
-          sj%donors = particles%donors(j)
-          sj%acceptors = particles%acceptors(j)
-        else
-          ! The floor is an undepleted reservoir at fixed fractions.
-          sj%sites = huge(1.0_dp)/4
+          sj = da_surface(sphere_area(rj)/settings%site_length**2, particles%donors(j), particles%acceptors(j))
         end if
         ! With a repelling field the probabilities must follow the transfer, so
-        ! the patches are exchanged in batches that each change the contact
+        ! a large increment is exchanged in parts that each change the contact
         ! field by at most about a tenth of E_r (bounded at max_batches per step).
         batches = 1
-        if (settings%repelling_field > 0 .and. settings%transfer_probability > 0) then
+        if (model%repelling_field > 0 .and. model%transfer_probability > 0) then
           field_per_carrier = elementary_charge/(4*pi*eps0*ri**2)
           if (j > 0) field_per_carrier = field_per_carrier + elementary_charge/(4*pi*eps0*rj**2)
-          batch = max(1.0_dp, aint(0.1_dp*settings%repelling_field/ &
-            (field_per_carrier*sites_per_patch*settings%transfer_probability)))
-          batches = int(min(real(max_batches, dp), max(1.0_dp, patches/batch+1.0_dp)))
+          part = 0.1_dp*model%repelling_field/(field_per_carrier*model%transfer_probability)*settings%site_length**2
+          batches = int(min(real(max_batches, dp), max(1.0_dp, aint(pending/part)+1.0_dp)))
         end if
-        remaining = patches
         do b = 1, batches
-          batch = aint(remaining/real(batches-b+1, dp))
-          remaining = remaining-batch
-          if (batch < 1) cycle
-          qj = 0.0_dp
-          if (j > 0) then
-            qj = particles%charge(j)
-          else
-            sj%donors = sj%sites*settings%floor_donor_fraction
-            sj%acceptors = sj%sites*settings%floor_acceptor_fraction
-          end if
-          call repelled_probabilities(settings%transfer_probability, carrier, &
-            pair_contact_field(particles%charge(i), ri, qj, rj), settings%repelling_field, alpha_ij, alpha_ji)
-          if (settings%stochastic) then
+          if (j == 0) sj = da_surface(floor_sites, floor_sites*settings%floor_donor_fraction, &
+            floor_sites*settings%floor_acceptor_fraction)
+          field = contact_field()
+          part = (area - contacts%item(k)%area_charged)/real(batches-b+1, dp)
+          if (model%stochastic) then
             call event_uniforms(settings%seed, particles%id(i), id_j, contacts%item(k)%key, step, b, uniforms)
-            transfer = da_sample(si, sj, batch, sites_per_patch, alpha_ij, alpha_ji, uniforms)
+            call da_exchange(model, si, sj, part, field, dq, used, uniforms)
           else
-            transfer = da_expected(si, sj, batch, sites_per_patch, alpha_ij, alpha_ji)
+            call da_exchange(model, si, sj, part, field, dq, used)
           end if
-          call da_apply(si, sj, transfer, carrier, dq)
-          call move_charge(dq)
+          contacts%item(k)%area_charged = contacts%item(k)%area_charged + used
+          if (dq /= 0.0_dp) call move_charge(dq)
         end do
         particles%donors(i) = si%donors
         particles%acceptors(i) = si%acceptors
@@ -167,17 +184,34 @@ contains
           particles%acceptors(j) = sj%acceptors
         end if
       end if
-      if (settings%breakdown_field > 0) then
-        qj = 0.0_dp
-        if (j > 0) qj = particles%charge(j)
-        draw = 0.0_dp
-        if (mode == breakdown_stochastic) &
-          call event_uniforms(settings%seed, particles%id(i), id_j, contacts%item(k)%key, step, 0, draw)
-        dq = breakdown_adjustment(particles%charge(i), ri, qj, rj, settings%breakdown_field, mode, draw(1))
-        if (abs(dq) > 0) call move_charge(dq)
+      if (model%breakdown_field > 0) then
+        field = contact_field()
+        if (abs(field) > model%breakdown_field) then
+          draw = 0.0_dp
+          if (model%breakdown == breakdown_stochastic) &
+            call event_uniforms(settings%seed, particles%id(i), id_j, contacts%item(k)%key, step, 0, draw)
+          dq = da_discharge(model, particles%charge(i), ri, charge_of(j), rj, field, draw(1))
+          if (dq /= 0.0_dp) call move_charge(dq)
+        end if
       end if
     end do
   contains
+    ! E.n at the contact (j -> i) with the current charges.
+    real(dp) function contact_field()
+      if (local) then
+        contact_field = local_contact_field(particles, domain, cells, i, j, contacts%item(k)%normal, &
+          contacts%item(k)%arm_i, cutoff)
+      else
+        contact_field = pair_contact_field(particles%charge(i), ri, charge_of(j), rj)
+      end if
+    end function contact_field
+
+    real(dp) function charge_of(index)
+      integer, intent(in) :: index
+      charge_of = 0.0_dp
+      if (index > 0) charge_of = particles%charge(index)
+    end function charge_of
+
     subroutine move_charge(amount)
       real(dp), intent(in) :: amount
       particles%charge(i) = particles%charge(i) + amount

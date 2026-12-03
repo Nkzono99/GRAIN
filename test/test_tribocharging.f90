@@ -20,8 +20,10 @@ program test_tribocharging
   call floor_and_rain()
   call area_rules()
   call checkpoint_round_trip()
+  call electrostatics()
   call configuration()
-  print '(a)', 'PASS: event RNG, collision charge transfer, step independence, floor, checkpoint and input'
+  print '(a)', 'PASS: event RNG, collision charge transfer, step independence, floor, checkpoint, '// &
+    'Coulomb force, local field and input'
 contains
   function settings() result(t)
     type(tribocharging_t) :: t
@@ -107,12 +109,12 @@ contains
     do step = 1, steps
       call step_dem(p, d, model, contacts, dt, error)
       call no_error(error)
-      call tribocharge_step(t, step, p, contacts)
+      call tribocharge_step(t, step, p, contacts, d, error)
       call close_to(sum(p%charge), 0.0_dp, 1e-30_dp, 'pair charge is conserved every step')
     end do
     call check(contacts%n == 0, 'spheres separated')
     before = p%charge(1)
-    call tribocharge_step(t, steps+1, p, contacts)
+    call tribocharge_step(t, steps+1, p, contacts, d, error)
     call close_to(p%charge(1), before, 0.0_dp, 'no exchange without contact')
     call check(all(p%donors >= 0) .and. all(p%acceptors >= 0), 'site counts stay nonnegative')
     q = p%charge
@@ -120,14 +122,13 @@ contains
 
   subroutine collision_transfer()
     type(tribocharging_t) :: t
-    real(dp) :: q(2), fine(2), again(2), other(2), area, patches, expected, limit
+    real(dp) :: q(2), fine(2), again(2), other(2), area, expected, limit
 
     t = settings()
     t%stochastic = .false.
     call collide(t, 2000, .true., q, area)
-    ! Whole patches of the maximum Hertz area, each with 400 sites.
-    patches = aint(area/t%patch_length**2)
-    expected = elementary_charge*patches*400*t%transfer_probability*t%donor_fraction*t%acceptor_fraction
+    ! Eq. 11 over the maximum Hertz area: area/l0^2 sites.
+    expected = elementary_charge*area/t%site_length**2*t%transfer_probability*t%donor_fraction*t%acceptor_fraction
     call check(q(1) > 0, 'losing electrons leaves the donor positive')
     call close_to(q(1), expected, 5e-3_dp*expected, 'mean transfer follows the maximum contact area')
     call collide(t, 500, .true., fine, area)
@@ -192,12 +193,14 @@ contains
     type(tribocharging_t), intent(inout) :: t
     type(particles_t) :: p
     type(contacts_t) :: contacts
+    type(domain_t) :: d
+    character(len=:), allocatable :: error
     real(dp) :: x(3,1), zero(3,1)
     x = 0
     zero = 0
     call initialize_particles(p, r1, 3000.0_dp, x, zero, zero)
     call initialize_tribocharging(t, p)
-    call tribocharge_step(t, 1_i64, p, contacts)
+    call tribocharge_step(t, 1_i64, p, contacts, d, error)
     call check(.not. allocated(p%charge), 'disabled model allocates no state')
   end subroutine collide_disabled
 
@@ -234,7 +237,7 @@ contains
       do step = 1, 20000
         call step_dem(p, d, model, contacts, 2e-9_dp, error)
         call no_error(error)
-        call tribocharge_step(t, step, p, contacts)
+        call tribocharge_step(t, step, p, contacts, d, error)
       end do
       call check(p%velocity(3,1) > 0 .and. contacts%n == 0, 'sphere rebounded from the floor')
       if (pass == 1) then
@@ -296,13 +299,13 @@ contains
         call update_forces(p, d, model, contacts, 0.0_dp, error)
         call no_error(error)
         step = step+1
-        call tribocharge_step(t, step, p, contacts)
+        call tribocharge_step(t, step, p, contacts, d, error)
         if (cycle_id == 1) first = p%charge(1)
         p%position(1,1) = -r1+0.5e-8_dp
         call update_forces(p, d, model, contacts, 0.0_dp, error)
         call no_error(error)
         step = step+1
-        call tribocharge_step(t, step, p, contacts)
+        call tribocharge_step(t, step, p, contacts, d, error)
       end do
       call check(contacts%n == 1 .and. first > 0, 'pair stays in contact and exchanged charge')
       charge(pass) = p%charge(1)
@@ -337,7 +340,7 @@ contains
     call initialize_tribocharging(t, p)
     call update_forces(p, d, model, contacts, 0.0_dp, error)
     call no_error(error)
-    call tribocharge_step(t, 1_i64, p, contacts)
+    call tribocharge_step(t, 1_i64, p, contacts, d, error)
     call check(contacts%n == 1 .and. contacts%item(1)%area_charged > 0, 'overlapping pair exchanged charge')
     t%floor_charge = -2e-16_dp
     call write_checkpoint(path, 'signature', 5_i64, p, contacts, state, error, t%floor_charge)
@@ -353,7 +356,7 @@ contains
     ! The contact is unchanged, so its area has been used: nothing more moves.
     call update_forces(loaded, d, model, loaded_contacts, 0.0_dp, error)
     call no_error(error)
-    call tribocharge_step(t, 6_i64, loaded, loaded_contacts)
+    call tribocharge_step(t, 6_i64, loaded, loaded_contacts, d, error)
     call check(all(abs(loaded%charge-p%charge) <= 0), 'restart does not exchange the same area twice')
     call read_checkpoint(path, 'signature', 2, step, loaded, loaded_contacts, loaded_state, error)
     call check(allocated(error), 'charged checkpoint is rejected without [tribocharging]')
@@ -365,6 +368,87 @@ contains
     open(newunit=unit, file=path, status='old', iostat=stat)
     if (stat == 0) close(unit, status='delete')
   end subroutine checkpoint_round_trip
+
+  ! Coulomb forces within the cutoff and the local contact field.
+  subroutine electrostatics()
+    type(tribocharging_t) :: t
+    type(particles_t) :: p
+    type(domain_t) :: d
+    type(contact_model_t) :: model
+    type(contacts_t) :: contacts
+    character(len=:), allocatable :: error
+    real(dp), parameter :: q = 1e-13_dp, k = 1/(4*pi*8.8541878128e-12_dp)
+    real(dp) :: x(3,3), zero(3,3), expected, pair, before, separation
+    x = 0
+    separation = 4*r1
+    x(1,:) = [0.0_dp, separation, 1.0_dp]
+    zero = 0
+    call initialize_particles(p, r1, 3000.0_dp, x, zero, zero)
+    d%gravity = 0
+    model%normal = 'hertz'
+    model%young = 1e8_dp
+    model%wall_young = 1e8_dp
+    t = settings()
+    call initialize_tribocharging(t, p)
+    p%charge = [q, -2*q, 5*q]
+    model%coulomb = .true.
+    call update_forces(p, d, model, contacts, 0.0_dp, error)
+    call no_error(error)
+    ! Particles 1 and 2 attract; particle 3 is far outside the default 5 R cutoff.
+    expected = k*2*q*q/separation**2
+    call close_to(p%force(1,1), expected, 1e-9_dp*expected, 'Coulomb attraction on 1')
+    call close_to(p%force(1,2), -expected, 1e-9_dp*expected, 'equal and opposite force on 2')
+    call close_to(sum(abs(p%force(:,3))), 0.0_dp, 0.0_dp, 'no force beyond the cutoff')
+    model%coulomb_cutoff = 0.5_dp*separation
+    call update_forces(p, d, model, contacts, 0.0_dp, error)
+    call no_error(error)
+    call close_to(p%force(1,1), 0.0_dp, 0.0_dp, 'explicit cutoff respected')
+    model%coulomb = .false.
+    p%charge = 0
+
+    ! Two touching spheres and a charged neighbour beside the contact point.
+    x = 0
+    x(1,:) = [-r1+1e-8_dp, r1, 0.0_dp]
+    x(2,3) = 3*r1
+    deallocate(p%charge, p%donors, p%acceptors)
+    call initialize_particles(p, r1, 3000.0_dp, x, zero, zero)
+    call initialize_tribocharging(t, p)
+    p%charge = [q, -q, 0.0_dp]
+    contacts = contacts_t()
+    call update_forces(p, d, model, contacts, 0.0_dp, error)
+    call no_error(error)
+    call check(contacts%n == 1, 'one contact for the field test')
+    t%stochastic = .false.
+    t%transfer_probability = 0
+    t%breakdown_field = 1e30_dp
+    pair = k*(-q/r1**2 - q/r1**2)
+    t%field = 'local'
+    before = p%charge(1)
+    call tribocharge_step(t, 1_i64, p, contacts, d, error)
+    call no_error(error)
+    call close_to(p%charge(1), before, 0.0_dp, 'no transfer with zero probability')
+    ! With a neutral neighbour the local field equals the pair field: probe it
+    ! through a breakdown strength just below and just above |pair|.
+    t%breakdown_field = 1.001_dp*abs(pair)
+    t%breakdown = 'upper'
+    call tribocharge_step(t, 2_i64, p, contacts, d, error)
+    call no_error(error)
+    call close_to(p%charge(1), before, 0.0_dp, 'neutral neighbour does not add to the field')
+    ! A neighbour of charge q at distance 3 r1 above the contact point has no
+    ! component along the contact normal (x): still no discharge. Move it onto
+    ! the axis behind particle 2 so that it pushes the field over the limit.
+    p%charge(3) = -20*q
+    p%position(:,3) = [r1+3*r1, 0.0_dp, 0.0_dp]
+    call tribocharge_step(t, 3_i64, p, contacts, d, error)
+    call no_error(error)
+    call check(p%charge(1) < before, 'a charged neighbour raises the local field to breakdown')
+    t%field = 'pair'
+    p%charge(1) = before
+    p%charge(2) = -before
+    call tribocharge_step(t, 4_i64, p, contacts, d, error)
+    call no_error(error)
+    call close_to(p%charge(1), before, 0.0_dp, 'the pair field ignores neighbours')
+  end subroutine electrostatics
 
   subroutine configuration()
     type(config_t) :: config
@@ -406,6 +490,16 @@ contains
       call check(t%breakdown == 'lower' .and. t%area_increment == 'any_increase', 'breakdown and area rules')
       call close_to(t%floor_acceptor_fraction, 1.0_dp, 0.0_dp, 'floor acceptors')
     end associate
+    call parse_config(dem//section//'field = "local"'//nl//'coulomb_force = true'//nl//'cutoff = 4e-4'//nl, &
+      config, error)
+    call no_error(error)
+    associate (t => config%tribocharging)
+      call check(t%field == 'local' .and. t%coulomb_force, 'local field and Coulomb force')
+      call close_to(t%cutoff, 4e-4_dp, 0.0_dp, 'cutoff')
+    end associate
+    call rejected(dem//section//'field = "global"'//nl, 'unknown field', 'must be "pair" or "local"')
+    call rejected(dem//section//'cutoff = 1e-4'//nl, 'unused cutoff', 'requires field')
+    call rejected(dem//section//'field = "local"'//nl//'cutoff = -1'//nl, 'negative cutoff')
     call parse_config(dem//'[tribocharging]'//nl//'model = "none"'//nl, config, error)
     call no_error(error)
     call rejected(base//section, 'needs a contact model', 'requires an active contact.normal')

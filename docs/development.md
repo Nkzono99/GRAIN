@@ -30,6 +30,7 @@ GRAIN のコードを変更する人向けの説明です。設計の背景は [
 | `grain_integrator`, `grain_orientation`, `grain_vibration` | 時間積分、姿勢の更新、箱の運動 |
 | `grain_deposition` | 粒子の生成、乱数、静止判定 |
 | `grain_tribocharging`, `tribocharging` | 接触帯電の接点処理と乱数、電荷移動の核（tribocharging-fortran の写し。直すときは元を直して写す） |
+| `grain_electrostatics` | 打ち切り距離内のクーロン力と接点の局所電場 |
 | `grain_io`, `grain_checkpoint` | CSV・JSON・snapshot の出力、checkpoint |
 
 `src/grain_config.f90` の入力キーと検査を変えたら、[入力ファイル](reference/input.md) も同時に直します。

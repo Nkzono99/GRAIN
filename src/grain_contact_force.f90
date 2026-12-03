@@ -14,6 +14,7 @@ module grain_contact_force
   use grain_contacts, only: contact_t, contacts_t, rebuild_contacts, share_clump_adhesion
   use grain_adhesion, only: adhesion_t, pull_off, jkr_radius, jkr_force
   use grain_microslip, only: microslip_force
+  use grain_electrostatics, only: add_coulomb_forces, coulomb_cutoff
   implicit none
   private
   public :: contact_model_t, contact_coefficients, update_forces
@@ -29,6 +30,9 @@ module grain_contact_force
     type(adhesion_t) :: adhesion
     character(len=8) :: rolling = 'none'
     real(dp) :: rolling_friction = 0.0_dp, rolling_damping = 0.3_dp
+    ! Coulomb forces between charged particles ([tribocharging] coulomb_force).
+    logical :: coulomb = .false.
+    real(dp) :: coulomb_cutoff = 0.0_dp   ! 0: five times the largest radius
   end type contact_model_t
 contains
   pure subroutine contact_coefficients(model, wall, radius, mass, overlap, reference, elastic, kt, cn, ct)
@@ -123,6 +127,10 @@ contains
         particles%torque(:, j) = particles%torque(:, j) - contacts%item(k)%arm_j * moment - contacts%item(k)%mr
       end if
     end do
+    if (model%coulomb) then
+      call add_coulomb_forces(particles, domain, coulomb_cutoff(model%coulomb_cutoff, particles), error)
+      if (allocated(error)) return
+    end if
     if (any(.not. ieee_is_finite(particles%force)) .or. any(.not. ieee_is_finite(particles%torque))) then
       error = 'Non-finite contact force; check material, dt and overlap.'
     end if

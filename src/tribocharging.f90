@@ -4,7 +4,7 @@
 ! Independent, SI-unit contact charge-transfer kernels.
 ! A positive return value increases conventional charge on body i.
 module tribocharging
-  use, intrinsic :: iso_fortran_env, only: real64
+  use, intrinsic :: iso_fortran_env, only: real64, int8
   implicit none
   private
   integer, parameter, public :: dp = real64
@@ -60,11 +60,36 @@ module tribocharging
   end type
 
   integer, parameter, public :: da_uniform_count = 4
-
-  public :: init_da_surface, da_patch_count, da_moments, da_expected, da_sample, da_apply
   integer, parameter, public :: breakdown_upper = 1, breakdown_lower = 2, breakdown_stochastic = 3
+
+  ! Parameters of the donor-acceptor model (Zhang et al. 2024, Table 2 for the
+  ! nominal values). patch_length <= site_length means one site per patch.
+  type, public :: da_model
+    real(dp) :: site_length = 4.0e-9_dp           ! l0 [m]
+    real(dp) :: patch_length = 4.5e-7_dp          ! l [m], stochastic and mesoscopic only
+    real(dp) :: transfer_probability = 0.2_dp     ! alpha
+    real(dp) :: carrier_charge = elementary_charge ! signed charge of one carrier [C]
+    real(dp) :: repelling_field = 0.0_dp          ! E_r [V/m]; 0 disables Eq. 12
+    real(dp) :: breakdown_field = 0.0_dp          ! E_bd [V/m]; 0 disables discharge
+    integer :: breakdown = breakdown_stochastic   ! treatment of Eqs. 14-16
+    logical :: stochastic = .false.               ! .false.: Eq. 11 (deterministic)
+  end type
+
+  ! Patch map of the mesoscopic model (Section 2.1).
+  integer(int8), parameter, public :: patch_inert = 0_int8, patch_donor = 1_int8, patch_acceptor = 2_int8
+  type, public :: meso_surface
+    real(dp) :: radius = 0.0_dp
+    integer :: n_z = 0, n_phi = 0
+    integer(int8), allocatable :: kind(:)     ! patch_donor, patch_acceptor or patch_inert
+    real(dp), allocatable :: remaining(:)     ! unused elements of each patch
+  end type
+
+  public :: da_exchange, da_discharge, da_sites_per_patch
+  public :: init_da_surface, da_patch_count, da_moments, da_expected, da_sample, da_apply
   public :: binomial_draw, inverse_normal_cdf
-  public :: pair_contact_field, repelled_probabilities, breakdown_adjustment
+  public :: pair_contact_field, point_charge_field, repelled_probabilities, breakdown_adjustment
+  public :: hertz_impact_area
+  public :: meso_init, meso_patch_total, meso_uniform_count, meso_exchange
   public :: ssm_particle_moments, ssm_wall_transfer
   public :: sphere_area, hertz_area, hertz_area_force, sphere_inverse_capacitance
   public :: condenser_transfer, apply_pair, init_reservoir, reservoir_transfer
@@ -218,21 +243,29 @@ contains
   end function
 
   ! ---------------------------------------------------------------------------
-  ! Macroscopic donor-acceptor model of Zhang, Ozel & Hartzell (2024, Powder
-  ! Technol. 431, 119029), with an optional patch-level stochastic transfer.
-  ! See docs/models.md section 5. Every surface site of length l0 is a donor
-  ! (holds one transferable carrier), an acceptor (can receive one) or inert.
-  ! da_expected is the paper's macroscopic transfer (Eqs. 5 and 11) and
-  ! da_apply its density update (Eqs. 6 and 13). da_sample replaces the mean
-  ! by a draw: sites are correlated in patches of n = (l/l0)^2 sites, as in the
-  ! paper's mesoscopic model, but a patch is drawn at the surface-averaged
-  ! fractions instead of being tracked on the sphere.
+  ! Donor-acceptor model of Zhang, Ozel & Hartzell (2024, Powder Technol. 431,
+  ! 119029). See docs/models/donor_acceptor.md.
+  !
+  ! Macroscopic model (Section 2.2, Section 3.4): every surface site of length
+  ! l0 is a donor (holds one transferable carrier), an acceptor (can receive
+  ! one) or inert; a body keeps only the counts. da_expected is the paper's
+  ! transfer (Eqs. 5 and 11) and da_apply its density update (Eqs. 6 and 13).
+  ! da_sample replaces the mean by a draw with patches of n = (l/l0)^2 sites.
+  ! da_exchange and da_discharge bundle these steps for one da_model.
+  !
+  ! Mesoscopic model (Section 2.1): meso_surface tiles the sphere with patches
+  ! of side l, each a donor or acceptor patch of N_ele = (l/l0)^2 elements, and
+  ! meso_exchange transfers carriers between two randomly placed contact regions.
   ! ---------------------------------------------------------------------------
 
-  pure function init_da_surface(area, site_length, donor_fraction, acceptor_fraction) result(state)
+  ! Site ledger of a body. active_fraction is the share of the surface that can
+  ! touch other bodies (f_A of Eq. 13; 0.1 for the paper's wall particles).
+  pure function init_da_surface(area, site_length, donor_fraction, acceptor_fraction, active_fraction) result(state)
     real(dp), intent(in) :: area, site_length, donor_fraction, acceptor_fraction
+    real(dp), intent(in), optional :: active_fraction
     type(da_surface) :: state
     state%sites = area/site_length**2
+    if (present(active_fraction)) state%sites = active_fraction*state%sites
     state%donors = anint(state%sites*donor_fraction)
     state%acceptors = anint(state%sites*acceptor_fraction)
     ! Rounding must not create more donors and acceptors than there are sites.
@@ -247,6 +280,14 @@ contains
     real(dp), intent(in) :: area_new, patch_length
     real(dp) :: count
     count = aint(max(0.0_dp, area_new)/patch_length**2)
+  end function
+
+  ! Sites per patch, n = (l/l0)^2 rounded to an integer (at least one).
+  pure function da_sites_per_patch(model) result(n)
+    type(da_model), intent(in) :: model
+    real(dp) :: n
+    n = 1.0_dp
+    if (model%patch_length > model%site_length) n = anint((model%patch_length/model%site_length)**2)
   end function
 
   pure subroutine da_pair_probabilities(i, j, p_plus, p_minus)
@@ -288,10 +329,10 @@ contains
     type(da_surface), intent(in) :: i, j
     real(dp), intent(in) :: n_patches, sites_per_patch, alpha_ij, alpha_ji
     type(da_transfer) :: transfer
-    type(da_statistics) :: stats
-    stats = da_moments(i, j, n_patches, sites_per_patch, alpha_ij, alpha_ji)
-    transfer%n_ij = stats%mean_ij
-    transfer%n_ji = stats%mean_ji
+    real(dp) :: p_plus, p_minus
+    call da_pair_probabilities(i, j, p_plus, p_minus)
+    transfer%n_ij = n_patches*sites_per_patch*alpha_ij*p_plus
+    transfer%n_ji = n_patches*sites_per_patch*alpha_ji*p_minus
     call da_cap(i, j, transfer)
   end function
 
@@ -327,6 +368,46 @@ contains
     dq = -carrier_charge*(transfer%n_ij-transfer%n_ji)
   end subroutine
 
+  ! One exchange of the macroscopic model over newly formed contact area.
+  ! field is E.n_ij at the contact (j -> i, before the exchange; Eq. 12), e.g.
+  ! pair_contact_field or a sum of point_charge_field over neighbours.
+  ! Deterministic (Eq. 11): all of area is used. Stochastic: whole patches are
+  ! used and used_area < area keeps the remainder for the host to carry over;
+  ! uniforms (da_uniform_count values) are then required.
+  pure subroutine da_exchange(model, i, j, area, field, dq, used_area, uniforms)
+    type(da_model), intent(in) :: model
+    type(da_surface), intent(inout) :: i, j
+    real(dp), intent(in) :: area, field
+    real(dp), intent(out) :: dq, used_area
+    real(dp), intent(in), optional :: uniforms(da_uniform_count)
+    type(da_transfer) :: transfer
+    real(dp) :: alpha_ij, alpha_ji, patches
+    dq = 0.0_dp
+    used_area = 0.0_dp
+    if (area <= 0.0_dp) return
+    call repelled_probabilities(model%transfer_probability, model%carrier_charge, field, &
+      model%repelling_field, alpha_ij, alpha_ji)
+    if (model%stochastic) then
+      patches = da_patch_count(area, model%patch_length)
+      if (patches < 1.0_dp) return
+      used_area = patches*model%patch_length**2
+      transfer = da_sample(i, j, patches, da_sites_per_patch(model), alpha_ij, alpha_ji, uniforms)
+    else
+      used_area = area
+      transfer = da_expected(i, j, area/model%site_length**2, 1.0_dp, alpha_ij, alpha_ji)
+    end if
+    call da_apply(i, j, transfer, model%carrier_charge, dq)
+  end subroutine
+
+  ! Discharge of the model's breakdown treatment (Eqs. 14-16), with the field
+  ! E.n_ij after the exchange. Returns the extra charge of i (j receives -dq).
+  pure function da_discharge(model, q_i, radius_i, q_j, radius_j, field, uniform) result(dq)
+    type(da_model), intent(in) :: model
+    real(dp), intent(in) :: q_i, radius_i, q_j, radius_j, field, uniform
+    real(dp) :: dq
+    dq = breakdown_adjustment(q_i, radius_i, q_j, radius_j, model%breakdown_field, model%breakdown, uniform, field)
+  end function
+
   ! Electric field at the contact point of two uniformly charged spheres,
   ! along the unit vector from j to i (Zhang et al. 2024, text below Eq. 2):
   ! E_ij = (Q_j/R_j^2 - Q_i/R_i^2)/(4 pi eps0). radius_j <= 0 denotes a partner
@@ -337,6 +418,17 @@ contains
     field = -q_i/radius_i**2
     if (radius_j > 0.0_dp) field = field + q_j/radius_j**2
     field = field/(4.0_dp*pi*eps0)
+  end function
+
+  ! Coulomb field of a point charge (or a uniformly charged sphere, outside
+  ! it) at displacement separation from its centre (Eq. 9). Summing this over
+  ! the bodies within a cutoff gives the local field of Eq. 12.
+  pure function point_charge_field(q, separation) result(field)
+    real(dp), intent(in) :: q, separation(3)
+    real(dp) :: field(3), r2
+    r2 = dot_product(separation, separation)
+    field = 0.0_dp
+    if (r2 > 0.0_dp) field = q*separation/(4.0_dp*pi*eps0*r2*sqrt(r2))
   end function
 
   ! Transfer probabilities reduced or enhanced by the field at the contact
@@ -356,21 +448,27 @@ contains
   end subroutine
 
   ! Extra charge given to i (and taken from j) when the contact field exceeds
-  ! the breakdown strength (Zhang et al. 2024, Eqs. 14-16). q_i and q_j are the
-  ! charges after the contact transfer of this step.
+  ! the breakdown strength (Zhang et al. 2024, Eqs. 3 and 14-16). q_i and q_j
+  ! are the charges after the contact transfer of this step.
   !   breakdown_upper:      the field is brought back to the breakdown strength
   !   breakdown_lower:      the two bodies share their charge equally
   !   breakdown_stochastic: a uniform draw between those two outcomes
-  ! For a plane partner (radius_j <= 0) the lower limit discharges i completely.
+  ! field is E.n_ij at the contact; it defaults to pair_contact_field. For a
+  ! plane partner (radius_j <= 0) the lower limit discharges i completely.
   ! Donor and acceptor sites are not affected by a discharge.
-  pure function breakdown_adjustment(q_i, radius_i, q_j, radius_j, breakdown_field, mode, uniform) result(dq)
+  pure function breakdown_adjustment(q_i, radius_i, q_j, radius_j, breakdown_field, mode, uniform, field) result(dq)
     real(dp), intent(in) :: q_i, radius_i, q_j, radius_j, breakdown_field, uniform
     integer, intent(in) :: mode
-    real(dp) :: dq, field, geometry, upper, lower
+    real(dp), intent(in), optional :: field
+    real(dp) :: dq, e, geometry, upper, lower
     dq = 0.0_dp
     if (breakdown_field <= 0.0_dp) return
-    field = pair_contact_field(q_i, radius_i, q_j, radius_j)
-    if (abs(field) <= breakdown_field) return
+    if (present(field)) then
+      e = field
+    else
+      e = pair_contact_field(q_i, radius_i, q_j, radius_j)
+    end if
+    if (abs(e) <= breakdown_field) return
     if (radius_j > 0.0_dp) then
       geometry = 4.0_dp*pi*eps0*radius_i**2*radius_j**2/(radius_i**2+radius_j**2)
       lower = 0.5_dp*(q_j-q_i)
@@ -378,7 +476,7 @@ contains
       geometry = 4.0_dp*pi*eps0*radius_i**2
       lower = -q_i
     end if
-    upper = geometry*(field-sign(breakdown_field, field))
+    upper = geometry*(e-sign(breakdown_field, e))
     select case (mode)
     case (breakdown_upper)
       dq = upper
@@ -388,6 +486,146 @@ contains
       dq = upper+uniform*(lower-upper)
     end select
   end function
+
+  ! Maximum Hertz contact area of an impact at speed V between two spheres of
+  ! the same material (Eq. 1): A = pi [5 pi Rbar^5 rho V^2 (1-nu^2)/(2E)]^(2/5),
+  ! Rbar = Ri Rj/(Ri+Rj); radius_j <= 0 is a plane (Rbar = Ri). For a DEM with a
+  ! reduced modulus E', the paper scales the DEM area by (E'/E)^(2/5).
+  pure function hertz_impact_area(radius_i, radius_j, density, speed, youngs_modulus, poisson) result(area)
+    real(dp), intent(in) :: radius_i, radius_j, density, speed, youngs_modulus, poisson
+    real(dp) :: area, rbar
+    rbar = radius_i
+    if (radius_j > 0.0_dp) rbar = radius_i*radius_j/(radius_i+radius_j)
+    area = pi*(5.0_dp*pi*rbar**5*density*speed**2*(1.0_dp-poisson**2)/(2.0_dp*youngs_modulus))**0.4_dp
+  end function
+
+  ! --- Mesoscopic model (Section 2.1) ---------------------------------------
+  ! The sphere is cut into n_z bands of equal height in z = cos(theta) and
+  ! n_phi sectors, so that every patch has the same area 4 pi R^2/(n_z n_phi)
+  ! close to l^2. Patch p = (row-1)*n_phi + column.
+
+  pure subroutine meso_grid(radius, patch_length, n_z, n_phi)
+    real(dp), intent(in) :: radius, patch_length
+    integer, intent(out) :: n_z, n_phi
+    n_z = max(1, nint(2.0_dp*radius/patch_length))
+    n_phi = max(1, nint(2.0_dp*pi*radius/patch_length))
+  end subroutine
+
+  ! Number of patches on a sphere: the number of uniforms meso_init needs.
+  pure function meso_patch_total(radius, patch_length) result(n)
+    real(dp), intent(in) :: radius, patch_length
+    integer :: n, n_z, n_phi
+    call meso_grid(radius, patch_length, n_z, n_phi)
+    n = n_z*n_phi
+  end function
+
+  ! Each patch becomes a donor patch with probability donor_probability, an
+  ! acceptor patch with probability acceptor_probability (default
+  ! 1 - donor_probability) and is inert otherwise. Every patch starts with
+  ! N_ele = (l/l0)^2 elements. uniforms: meso_patch_total(radius, l) values.
+  pure subroutine meso_init(surface, model, radius, donor_probability, uniforms, acceptor_probability)
+    type(meso_surface), intent(out) :: surface
+    type(da_model), intent(in) :: model
+    real(dp), intent(in) :: radius, donor_probability, uniforms(:)
+    real(dp), intent(in), optional :: acceptor_probability
+    real(dp) :: p_a
+    integer :: p
+    p_a = 1.0_dp-donor_probability
+    if (present(acceptor_probability)) p_a = acceptor_probability
+    surface%radius = radius
+    call meso_grid(radius, model%patch_length, surface%n_z, surface%n_phi)
+    allocate(surface%kind(surface%n_z*surface%n_phi), surface%remaining(surface%n_z*surface%n_phi))
+    do p = 1, size(surface%kind)
+      if (uniforms(p) < donor_probability) then
+        surface%kind(p) = patch_donor
+      else if (uniforms(p) < donor_probability+p_a) then
+        surface%kind(p) = patch_acceptor
+      else
+        surface%kind(p) = patch_inert
+      end if
+    end do
+    surface%remaining = da_sites_per_patch(model)
+    where (surface%kind == patch_inert) surface%remaining = 0.0_dp
+  end subroutine
+
+  ! The contact region is a block of k x k patches with k = round(sqrt(A)/l),
+  ! i.e. N_patch = k^2 close to (L/l)^2 with L = sqrt(A).
+  pure function meso_block(model, area) result(k)
+    type(da_model), intent(in) :: model
+    real(dp), intent(in) :: area
+    integer :: k
+    k = max(1, nint(sqrt(max(0.0_dp, area))/model%patch_length))
+  end function
+
+  ! Uniforms meso_exchange needs: two per body for the contact location and
+  ! one per patch pair.
+  pure function meso_uniform_count(model, area) result(n)
+    type(da_model), intent(in) :: model
+    real(dp), intent(in) :: area
+    integer :: n
+    n = 4+meso_block(model, area)**2
+  end function
+
+  ! First row and column of a k x k block around a uniformly random point of
+  ! the sphere. Rows are shifted to stay on the sphere; columns wrap.
+  pure subroutine meso_place(surface, k, u_z, u_phi, row, column)
+    type(meso_surface), intent(in) :: surface
+    integer, intent(in) :: k
+    real(dp), intent(in) :: u_z, u_phi
+    integer, intent(out) :: row, column
+    row = min(surface%n_z, int(u_z*surface%n_z)+1)
+    row = min(max(1, row-k/2), surface%n_z-k+1)
+    column = min(surface%n_phi, int(u_phi*surface%n_phi)+1)-k/2
+    column = modulo(column-1, surface%n_phi)+1
+  end subroutine
+
+  ! One contact of the mesoscopic procedure (Section 2.1, steps 1 and 3):
+  ! random contact regions of area A on both bodies, patch pairs facing each
+  ! other in order, and for a donor patch of i facing an acceptor patch of j
+  ! dN_{i->j} = sum over N_ele elements of [X < alpha_ij N_d N_a / N_ele^2]
+  ! (drawn as one binomial), and vice versa. field is the contact field before
+  ! the transfer (step 2, Eq. 2). Discharge (step 4) is left to the caller
+  ! (da_discharge or breakdown_adjustment). uniforms: meso_uniform_count values.
+  pure subroutine meso_exchange(model, i, j, area, field, uniforms, dq)
+    type(da_model), intent(in) :: model
+    type(meso_surface), intent(inout) :: i, j
+    real(dp), intent(in) :: area, field, uniforms(:)
+    real(dp), intent(out) :: dq
+    real(dp) :: alpha_ij, alpha_ji, n_ele, n_ij, n_ji, x
+    integer :: k, row_i, col_i, row_j, col_j, a, b, pi_, pj, m
+    dq = 0.0_dp
+    if (area <= 0.0_dp) return
+    call repelled_probabilities(model%transfer_probability, model%carrier_charge, field, &
+      model%repelling_field, alpha_ij, alpha_ji)
+    n_ele = da_sites_per_patch(model)
+    k = min(meso_block(model, area), i%n_z, i%n_phi, j%n_z, j%n_phi)
+    call meso_place(i, k, uniforms(1), uniforms(2), row_i, col_i)
+    call meso_place(j, k, uniforms(3), uniforms(4), row_j, col_j)
+    n_ij = 0.0_dp
+    n_ji = 0.0_dp
+    m = 4
+    do a = 0, k-1
+      do b = 0, k-1
+        m = m+1
+        pi_ = (row_i+a-1)*i%n_phi+modulo(col_i+b-1, i%n_phi)+1
+        pj = (row_j+a-1)*j%n_phi+modulo(col_j+b-1, j%n_phi)+1
+        if (i%kind(pi_) == patch_donor .and. j%kind(pj) == patch_acceptor) then
+          x = binomial_draw(n_ele, alpha_ij*i%remaining(pi_)*j%remaining(pj)/n_ele**2, uniforms(m))
+          x = min(x, i%remaining(pi_), j%remaining(pj))
+          n_ij = n_ij+x
+        else if (j%kind(pj) == patch_donor .and. i%kind(pi_) == patch_acceptor) then
+          x = binomial_draw(n_ele, alpha_ji*j%remaining(pj)*i%remaining(pi_)/n_ele**2, uniforms(m))
+          x = min(x, i%remaining(pi_), j%remaining(pj))
+          n_ji = n_ji+x
+        else
+          cycle
+        end if
+        i%remaining(pi_) = i%remaining(pi_)-x
+        j%remaining(pj) = j%remaining(pj)-x
+      end do
+    end do
+    dq = -model%carrier_charge*(n_ij-n_ji)
+  end subroutine
 
   ! Binomial(trials, p) variate from one uniform. trials holds an integer value.
   ! Exact CDF inversion while the smaller-tail mean is below 30, otherwise a

@@ -76,6 +76,8 @@ program grain
   end if
   call initialize_tribocharging(config%tribocharging,particles)
   model = config%contact
+  model%coulomb = charging .and. config%tribocharging%coulomb_force
+  model%coulomb_cutoff = config%tribocharging%cutoff
   moving_domain = config%domain
   call box_motion(config%vibration,completed*config%dt,box_position,box_velocity,box_acceleration)
   moving_domain%gravity = config%domain%gravity-box_acceleration
@@ -92,7 +94,10 @@ program grain
     call update_forces(particles, moving_domain, model, contacts, 0.0_dp, error)
     if (allocated(error)) call fail(error)
     ! Contacts that already exist in the initial configuration exchange charge too.
-    if (charging) call tribocharge_step(config%tribocharging,0_i64,particles,contacts)
+    if (charging) then
+      call tribocharge_step(config%tribocharging,0_i64,particles,contacts,config%domain,error)
+      if (allocated(error)) call fail(error)
+    end if
   end if
   if (len(config%diagnostics_file) > 0) then
     open(newunit=diagnostics_unit,file=config%diagnostics_file,status='replace',action='write',iostat=stat,iomsg=message)
@@ -126,7 +131,10 @@ program grain
       call step_dem(particles, moving_domain, model, contacts, config%dt, error)
     end if
     if (allocated(error)) call fail(error)
-    if (charging) call tribocharge_step(config%tribocharging,step,particles,contacts)
+    if (charging) then
+      call tribocharge_step(config%tribocharging,step,particles,contacts,config%domain,error)
+      if (allocated(error)) call fail(error)
+    end if
     completed = step
     if (modulo(step,int(config%deposition%check_interval,i64)) == 0) then
       call measure_state(particles,config%domain,contacts,kinetic,overlap,force_ratio,translation,rotation)
@@ -158,6 +166,8 @@ program grain
         if (deposition%quiet >= config%deposition%quiet_checks) then
           if (.not. deposition%adhesion_active) then
             model = config%contact
+            model%coulomb = charging .and. config%tribocharging%coulomb_force
+            model%coulomb_cutoff = config%tribocharging%cutoff
             deposition%adhesion_active = .true.
             deposition%quiet = 0
             call update_forces(particles,config%domain,model,contacts,0.0_dp,error)

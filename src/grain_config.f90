@@ -396,7 +396,7 @@ contains
     if (allocated(error)) return
     call check_keys(section,[character(len=24) :: 'model','stochastic','seed','site_length','patch_length', &
       'donor_fraction','acceptor_fraction','transfer_probability','carrier_sign','area_scale', &
-      'repelling_field','breakdown_field','breakdown','area_increment', &
+      'repelling_field','breakdown_field','breakdown','area_increment','field','coulomb_force','cutoff', &
       'floor_exchange','floor_donor_fraction','floor_acceptor_fraction'], &
       'tribocharging.',error)
     if (allocated(error)) return
@@ -459,6 +459,29 @@ contains
         case default
           error = 'tribocharging.area_increment must be "new_maximum" or "any_increase".'
         end select
+      end if
+      if (section%has_key('field')) then
+        call get_value(section,'field',name,stat=stat)
+        if (stat /= 0) name = ''
+        select case (name)
+        case ('pair','local')
+          t%field = name
+        case default
+          error = 'tribocharging.field must be "pair" or "local".'
+        end select
+      end if
+      if (section%has_key('coulomb_force')) then
+        call get_value(section,'coulomb_force',t%coulomb_force,stat=stat)
+        if (stat /= 0) error = 'tribocharging.coulomb_force must be a boolean.'
+      end if
+      if (section%has_key('cutoff')) call read_real(section,'cutoff','tribocharging.cutoff',t%cutoff,error)
+      if (allocated(error)) return
+      if (t%cutoff < 0) then
+        error = 'tribocharging.cutoff must be nonnegative (0: five times the largest radius).'
+        return
+      else if (t%cutoff > 0 .and. t%field /= 'local' .and. .not. t%coulomb_force) then
+        error = 'tribocharging.cutoff requires field = "local" or coulomb_force = true.'
+        return
       end if
       t%floor_donor_fraction = t%donor_fraction
       t%floor_acceptor_fraction = t%acceptor_fraction

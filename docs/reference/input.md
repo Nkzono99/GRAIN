@@ -246,6 +246,9 @@ x/y 周期境界、`+z` を向いた水平の床、鉛直下向きの重力が�
 | `repelling_field` | 実数 | V/m | `0` | 接点の電場による移動確率の増減の強さ E_r。`0` で電場の影響なし（0 以上） |
 | `breakdown_field` | 実数 | V/m | `0` | 絶縁破壊の電場 E_bd。接点の電場がこれを超えると放電する。`0` で放電なし（0 以上） |
 | `breakdown` | 文字列 | — | `"stochastic"` | 放電後の電荷。`"upper"`: 電場を E_bd に戻す、`"lower"`: 2 粒子で等分、`"stochastic"`: その間を一様乱数で決める。`breakdown_field` が正のとき指定可 |
+| `field` | 文字列 | — | `"pair"` | 接点の電場。`"pair"`: 接触する 2 粒子の電荷のみ、`"local"`: `cutoff` 内のほかの粒子も点電荷として加える |
+| `coulomb_force` | 真偽 | — | `false` | `true` で中心間距離 `cutoff` 以内の粒子間のクーロン力を運動方程式に加える |
+| `cutoff` | 実数 | m | `0`（最大半径の 5 倍） | 電場とクーロン力の打ち切り距離（0 以上）。`field = "local"` か `coulomb_force = true` のとき指定可。周期軸の長さはこの 2 倍以上（`"local"` では最大半径を足した値の 2 倍以上） |
 | `stochastic` | 真偽 | — | `true` | `false` で乱数を使わず期待値を移す |
 | `seed` | 整数 | — | `1` | 乱数の種（0 以上） |
 | `floor_exchange` | 真偽 | — | `true` | 床との電荷交換の有無 |
