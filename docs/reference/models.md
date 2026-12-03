@@ -9,6 +9,7 @@ GRAIN が解く式と、その離散化をまとめます。入力キーとの�
 - 中実球として質量 `m = (4π/3) ρ r³`、慣性モーメント `I = (2/5) m r²` を使います。
 - 状態量は位置、速度、角速度（空間座標系）、姿勢の単位クォータニオンで、すべて倍精度の SI 単位です。
 - 力の外場は重力（と振動時の箱の慣性力）だけです。粒子間のクーロン力や外部電場は入っていません。
+- [接触帯電](#接触帯電) を有効にすると、粒子ごとに電荷と表面サイトの残数を持ちます。電荷は力に影響しません。
 
 ## 接触の幾何
 
@@ -203,9 +204,75 @@ S(u)     = 10u³ − 15u⁴ + 6u⁵        # 両端の ramp_cycles 周期にか�
 変位・速度・加速度は包絡線の微分も含めて解析的に計算するので、振動の開始と終了で連続に 0 になります。
 慣性系の位置と速度は、保存した値に箱の変位と速度を足すと戻ります。
 
+## 接触帯電
+
+`[tribocharging]` の `donor_acceptor` は、Zhang, Ozel & Hartzell (2024) の巨視的 donor–acceptor モデルです。
+電荷移動の核は `src/tribocharging.f90`（tribocharging-fortran の写し）、接点との接続は `src/grain_tribocharging.f90` です。
+
+粒子 i の表面積を `S_i = 4π r_i²`、サイト数を `S_i / l0²`、残っている donor と acceptor の割合を `p_i`、`s_i`
+（論文の `σ_d/σ_tot`、`σ_a/σ_tot`）とします。新しく触れた面積 `ΔA` に対する電荷移動の平均は論文の式 11、
+サイトの更新は式 13 です。
+
+```text
+A        = area_scale · π a²                           # a: 接触半径（Hertz または JKR）
+ΔN_i→j   = α_i→j (ΔA / l0²) p_i s_j                    # i から j へ移る担体の数（式 11）
+ΔN_j→i   = α_j→i (ΔA / l0²) p_j s_i
+Δq_i     = e (ΔN_j→i − ΔN_i→j),   Δq_j = −Δq_i         # e: 担体の電荷（符号つき）
+donor_i −= ΔN_i→j,  acceptor_i −= ΔN_j→i               # j はその逆（式 13）
+```
+
+接点の電場による移動確率の増減（式 12）と、絶縁破壊による放電（式 14–16）も論文のとおりです。
+
+```text
+E_ij   = (Q_j / R_j² − Q_i / R_i²) / (4π ε0)           # j から i への向きの成分
+α_i→j  = α [1 − sgn(e) E_ij / E_r],   α_j→i = α [1 + sgn(e) E_ij / E_r]
+|E_ij| > E_bd のとき:
+  upper:       Δq_i = 4π ε0 R_i² R_j² (E_ij ∓ E_bd) / (R_i² + R_j²)    # 電場を E_bd に戻す
+  lower:       Δq_i = (Q_j − Q_i) / 2                                   # 等分
+  stochastic:  upper + X (lower − upper),  X は [0,1) の一様乱数
+```
+
+放電では donor・acceptor の数は変わりません。`repelling_field = 0`、`breakdown_field = 0` でそれぞれ無効です。
+
+### 論文との違い
+
+- **電場は接触する 2 粒子の電荷だけで評価します。** 論文の DEM は接点での全電場（近傍粒子の和）を使います。
+  粒子の電荷は表面に一様とみなします。
+- **電荷は力学に作用しません。** 論文の DEM はクーロン力を運動方程式に入れています。
+- **確率的な移動を選べます（既定）。** 論文の巨視的モデルは決定論的で、ばらつきは放電と境界から生じます。
+  `stochastic = true` では、論文の mesoscopic モデルと同じくサイトが一辺 `l` のパッチ（`n = round((l/l0)²)` サイト）
+  単位でそろっているとし、`N = ΔA / l²` 個のパッチ対について
+
+  ```text
+  K+ , K−  ~ 多項分布(N; p_i s_j, p_j s_i)
+  ΔN_i→j ~ 二項分布(n K+, α_i→j),   ΔN_j→i ~ 二項分布(n K−, α_j→i)
+  ```
+
+  と抽選します。平均は上の式 11 に一致します。論文の mesoscopic モデルは球面上のパッチを個別に追跡しますが、
+  ここでは表面全体の割合から抽選します。`stochastic = false` が論文の巨視的モデルです。
+- **面積の数え方の既定が異なります。** 論文は面積が増えた step すべてで交換します（`area_increment = "any_increase"`）。
+  既定の `"new_maximum"` は接点ごとに過去の最大面積 `A_used` を持ち、それを超えた分だけ交換します。
+  1 回の接近と分離では両者は同じ結果になります。静止した接点で荷重が揺らぐと、`"any_increase"` は同じ場所で交換を繰り返します。
+- **面積は整数個のパッチ単位で消費します。** `N = floor((A − A_used) / l²)`、`A_used += N l²` とし、端数は次の step に持ち越します。
+  このため総量は時間刻みによらず、接触面積の履歴で決まります。
+- **移動確率は 0〜1 に切ります。** 式 12 は電場が強いと負や 1 超になるためです。
+- **電場に応じた分割。** `repelling_field > 0` のとき、1 step のパッチは接点の電場が `0.1 E_r` ほど変わる数ごと
+  （最大 64 分割）に分け、分割ごとに確率を評価し直します。
+- **床は粒子ではありません。** 論文の壁は表面の 1 割だけが使える粒子（`f_A = 0.1`）で、サイトが減ります。
+  GRAIN の床は `floor_donor_fraction`、`floor_acceptor_fraction` の割合を保つ無限の表面で、渡した電荷だけを積算します。
+  床との接点の電場は粒子自身の電荷だけで評価し、`lower` の放電では粒子の電荷が 0 になります。
+
+### 数値法
+
+- 二項分布は、小さい側の期待値が 30 未満なら累積分布の逆変換、それ以上なら正規近似（丸めて範囲内に切る）で引きます。
+- 一様乱数は `seed`、粒子 ID の対、周期像、step、分割の番号のハッシュから作り、乱数の状態を持ちません。
+- 移動する担体の数は、渡す側の donor と受ける側の acceptor の残数を超えません。
+- 帯電の更新は各 step の力の更新の後に 1 回だけ行います。初期配置に既にある接点は、計算の開始時に 1 回交換します。
+
 ## 実装していないもの
 
 - ねじり抵抗、有限の壁（床以外の平面）、粒子間のクーロン力、BEACH の静電力の読み込み
+- 接触帯電での滑り・転がりによる新しい表面の接触、表面上の電荷の位置、近傍粒子を含めた電場、非球形剛体の帯電
 - 塑性変形、非球形粒子、並列化（OpenMP・MPI）
 
 今後の予定は [設計と開発の経緯](../design.md#今後) にあります。
@@ -219,6 +286,10 @@ GRAIN では両側の材料から有効弾性率を求め、剛性の固定下�
 3 次元の接線履歴、非線形 Hertz、周期像、共通接点のトルク、付着、転がり、MDR は新しい実装です。
 
 ## 参考文献
+
+- Forward, K. M., Lacks, D. J., & Sankaran, R. M. (2009). Triboelectric charging of lunar regolith simulant. *J. Geophys. Res.*, 114, A10109. https://doi.org/10.1029/2009JA014559
+- Grosjean, G., & Waitukaitis, S. (2023). Asymmetries in triboelectric charging: Generalizing mosaic models to different-material samples and sliding contacts. *Phys. Rev. Materials*, 7, 065601. https://doi.org/10.1103/PhysRevMaterials.7.065601
+- Zhang, Y., Ozel, A., & Hartzell, C. M. (2024). A macroscopic donor–acceptor-based discrete element model for contact electrification of insulating granular materials. *Powder Technology*, 431, 119029. https://doi.org/10.1016/j.powtec.2023.119029
 
 - Ai, J., Chen, J.-F., Rotter, J. M., & Ooi, J. Y. (2011). Assessment of rolling resistance models in discrete element simulations. *Powder Technology*, 206, 269–282. https://doi.org/10.1016/j.powtec.2010.09.030
 - Johnson, K. L., Kendall, K., & Roberts, A. D. (1971). Surface energy and the contact of elastic solids. *Proc. R. Soc. Lond. A*, 324, 301–313. https://doi.org/10.1098/rspa.1971.0141

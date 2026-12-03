@@ -30,6 +30,7 @@ GRAIN の入力 TOML で指定できる全キーを、節ごとにまとめて�
 | [`[adhesion]`](#adhesion) | 任意 | 付着 |
 | [`[deposition]`](#deposition) | 粒子を生成するとき | 堆積の手順と静止判定 |
 | [`[vibration]`](#vibration) | 任意 | 箱・床の並進振動 |
+| [`[tribocharging]`](#tribocharging) | 任意 | 接触帯電 |
 | [`[output]`](#output) | 任意 | 出力ファイル |
 | [`[checkpoint]`](#checkpoint) | 任意 | checkpoint の保存と再開 |
 
@@ -225,6 +226,33 @@ x/y 周期境界、`+z` を向いた水平の床、鉛直下向きの重力が�
 | `ramp_cycles` | 整数 | — | `2` | 両端それぞれの包絡線の周期数 |
 
 `cycles` と `ramp_cycles` は 1 以上の整数で、`cycles >= 2 * ramp_cycles`、1 周期あたり 20 step 以上が必要です。`rain` とは組み合わせられません。
+
+## [tribocharging]
+
+接触による電荷移動を計算します。詳しくは [接触帯電](../guide/tribocharging.md) を参照してください。
+真球専用で、有効な `contact.normal` が必要です。
+
+| キー | TOML 型 | 単位 | 既定値・必須条件 | 内容・制約 |
+|---|---|---|---|---|
+| `model` | 文字列 | — | 必須 | `"none"`, `"donor_acceptor"` |
+| `site_length` | 実数 | m | 必須 | サイトの一辺 l0（1e-11 以上） |
+| `patch_length` | 実数 | m | `site_length` | 同じ種類のサイトが並ぶ長さ l。`site_length` 以上、その 1e4 倍以下 |
+| `donor_fraction` | 実数 | — | 必須 | 担体を渡せるサイトの割合（0 以上） |
+| `acceptor_fraction` | 実数 | — | 必須 | 担体を受け取れるサイトの割合（0 以上、`donor_fraction` との和は 1 以下） |
+| `transfer_probability` | 実数 | — | 必須 | 向かい合った donor–acceptor で担体 1 個が移る確率（0〜1） |
+| `carrier_sign` | 整数 | — | `-1` | 担体の電荷の符号。`-1`: 電子、`1`: 正の担体 |
+| `area_scale` | 実数 | — | `1` | 帯電に使う接触面積 / DEM の接触面積（正） |
+| `area_increment` | 文字列 | — | `"new_maximum"` | 交換に使う面積の数え方。`"new_maximum"`: その接点の過去最大を超えた分だけ、`"any_increase"`: 面積が増えるたび（Zhang et al. 2024 の式 11） |
+| `repelling_field` | 実数 | V/m | `0` | 接点の電場による移動確率の増減の強さ E_r。`0` で電場の影響なし（0 以上） |
+| `breakdown_field` | 実数 | V/m | `0` | 絶縁破壊の電場 E_bd。接点の電場がこれを超えると放電する。`0` で放電なし（0 以上） |
+| `breakdown` | 文字列 | — | `"stochastic"` | 放電後の電荷。`"upper"`: 電場を E_bd に戻す、`"lower"`: 2 粒子で等分、`"stochastic"`: その間を一様乱数で決める。`breakdown_field` が正のとき指定可 |
+| `stochastic` | 真偽 | — | `true` | `false` で乱数を使わず期待値を移す |
+| `seed` | 整数 | — | `1` | 乱数の種（0 以上） |
+| `floor_exchange` | 真偽 | — | `true` | 床との電荷交換の有無 |
+| `floor_donor_fraction` | 実数 | — | `donor_fraction` | 床の donor の割合。`floor_exchange = true` のとき指定可 |
+| `floor_acceptor_fraction` | 実数 | — | `acceptor_fraction` | 床の acceptor の割合（床の二つの割合の和は 1 以下） |
+
+`model = "none"` には他のキーを付けられません。
 
 ## [output]
 

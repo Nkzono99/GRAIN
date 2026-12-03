@@ -71,6 +71,7 @@ BEACH の光電子の ray tracing を置き換えるものではありません�
 
 - 元の入力・粒子 CSV・接点 CSV・テンプレートのパスと SHA-256
 - DEM の粒子 ID と BEACH の object ID の対応（床が 1、球が入力順に 2 以降）
+- [接触帯電](tribocharging.md) を使った配置では、粒子ごとの電荷 `contact_charge_c` [C]。BEACH の入力 TOML には反映しないので、初期電荷として使うときはこの値を読んでください
 - 元の半径、変換後の半径、共通の半径倍率
 - 各球の可視率、分割数、推定 panel 数
 

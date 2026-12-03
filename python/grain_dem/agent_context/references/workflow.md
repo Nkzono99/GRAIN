@@ -40,6 +40,7 @@ This is a preparation experiment, not shaking an already adhesive bed.
 ## Results and restart
 
 `particles.csv`: id,x,y,z,r,vx,vy,vz,wx,wy,wz,qw,qx,qy,qz. Orientations are unit quaternions.
+With `[tribocharging]` it also has charge_c,donor_sites,acceptor_sites (net charge in C).
 `contacts.csv`: particle pair or floor contact (`j=0`), periodic image, normal, overlap and force.
 `summary.json`: exact solver status, cumulative steps/time, particle/contact counts, energy split,
 force ratio and maximum overlap ratio. Diagnostics add the box displacement, velocity and acceleration.

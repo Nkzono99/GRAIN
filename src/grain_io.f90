@@ -10,7 +10,7 @@ module grain_io
 contains
 
   subroutine write_summary(filename,status,step,dt,n,ncontacts,kinetic,overlap,force_ratio,error, &
-      translation,rotation,kinetic_scope)
+      translation,rotation,kinetic_scope,particle_charge,floor_charge)
     character(len=*), intent(in) :: filename,status
     integer(i64), intent(in) :: step
     integer, intent(in) :: n,ncontacts
@@ -18,6 +18,7 @@ contains
     character(len=:), allocatable, intent(out) :: error
     real(dp), intent(in), optional :: translation,rotation
     character(len=*), intent(in), optional :: kinetic_scope
+    real(dp), intent(in), optional :: particle_charge,floor_charge
     integer :: unit,stat,close_stat
     character(len=512) :: message
     open(newunit=unit,file=filename,status='replace',action='write',iostat=stat,iomsg=message)
@@ -36,6 +37,10 @@ contains
       write(unit,'(a,es25.16e3)',advance='no',iostat=stat,iomsg=message) ',"rotational_kinetic_energy_j":',rotation
     if (stat == 0 .and. present(kinetic_scope)) &
       write(unit,'(3a)',advance='no',iostat=stat,iomsg=message) ',"kinetic_scope":"',trim(kinetic_scope),'"'
+    if (stat == 0 .and. present(particle_charge)) &
+      write(unit,'(a,es25.16e3)',advance='no',iostat=stat,iomsg=message) ',"particle_charge_c":',particle_charge
+    if (stat == 0 .and. present(floor_charge)) &
+      write(unit,'(a,es25.16e3)',advance='no',iostat=stat,iomsg=message) ',"floor_charge_c":',floor_charge
     if (stat == 0) write(unit,'(a)',iostat=stat,iomsg=message) '}'
     close(unit,iostat=close_stat)
     if (stat /= 0 .or. close_stat /= 0) error = 'Cannot write summary '//filename//': '//trim(message)
@@ -48,17 +53,36 @@ contains
     integer :: unit, stat, close_stat, i
     character(len=512) :: message, close_message
 
+    if (allocated(particles%charge)) then
+      if (size(particles%charge) /= size(particles%id)) then
+        error = 'Cannot write output '//filename//': tribocharging state does not match the particle count.'
+        return
+      end if
+    end if
     open(newunit=unit, file=filename, status='replace', action='write', iostat=stat, iomsg=message)
     if (stat /= 0) then
       error = 'Cannot open output '//filename//': '//trim(message)
       return
     end if
-    write(unit, '(a)', iostat=stat, iomsg=message) 'id,x,y,z,r,vx,vy,vz,wx,wy,wz,qw,qx,qy,qz'
+    ! The charge columns appear only with [tribocharging]; other files are unchanged.
+    if (allocated(particles%charge)) then
+      write(unit, '(a)', iostat=stat, iomsg=message) &
+        'id,x,y,z,r,vx,vy,vz,wx,wy,wz,qw,qx,qy,qz,charge_c,donor_sites,acceptor_sites'
+    else
+      write(unit, '(a)', iostat=stat, iomsg=message) 'id,x,y,z,r,vx,vy,vz,wx,wy,wz,qw,qx,qy,qz'
+    end if
     do i = 1, size(particles%id)
       if (stat /= 0) exit
-      write(unit, '(i0,14(",",es25.16e3))', iostat=stat, iomsg=message) &
-        particles%id(i), particles%position(:, i), particles%radius(i), &
-        particles%velocity(:, i), particles%omega(:, i), particles%orientation(:,i)
+      if (allocated(particles%charge)) then
+        write(unit, '(i0,17(",",es25.16e3))', iostat=stat, iomsg=message) &
+          particles%id(i), particles%position(:, i), particles%radius(i), &
+          particles%velocity(:, i), particles%omega(:, i), particles%orientation(:,i), &
+          particles%charge(i), particles%donors(i), particles%acceptors(i)
+      else
+        write(unit, '(i0,14(",",es25.16e3))', iostat=stat, iomsg=message) &
+          particles%id(i), particles%position(:, i), particles%radius(i), &
+          particles%velocity(:, i), particles%omega(:, i), particles%orientation(:,i)
+      end if
     end do
     close(unit, iostat=close_stat, iomsg=close_message)
     if (stat /= 0) then

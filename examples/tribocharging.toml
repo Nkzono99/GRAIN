@@ -1,0 +1,59 @@
+# Rain of polydisperse spheres with contact electrification (donor-acceptor model).
+# SI units. The [tribocharging] values are illustrative, not calibrated lunar
+# properties; see docs/guide/tribocharging.md.
+# A short demonstration of charging by impacts (0.04 s, a few seconds to run):
+# the grains are still bouncing at the end. Raise run.steps for a settled bed.
+[run]
+dt = 1e-7
+steps = 400000
+
+[domain]
+gravity = [0.0, 0.0, -1.62]
+lengths = [3.5e-4, 3.5e-4, 0.0]
+periodic_axes = ["x", "y"]
+floor_offset = 0.0
+
+[particles]
+count = 60
+density = 3000.0
+radius = 3.5e-5
+distribution = "loguniform"
+radius_min = 1.5e-5
+radius_max = 6e-5
+
+[material]
+young_modulus = 1e8
+poisson_ratio = 0.25
+
+[contact]
+normal = "hertz"
+restitution = 0.5
+friction = 0.5
+
+[deposition]
+mode = "rain"
+seed = 42
+interval = 4e-4
+height = 1e-4
+speed = 0.05
+
+[tribocharging]
+model = "donor_acceptor"
+site_length = 1e-9           # l0 [m]
+patch_length = 7e-8          # l [m]: 70 x 70 sites change type together
+donor_fraction = 0.2
+acceptor_fraction = 0.6      # more acceptors than donors: small grains turn negative
+                             # (with the default electron carriers)
+transfer_probability = 0.1
+# DEM stiffness is 1e8 Pa; for a physical 7e10 Pa the maximum Hertz area of an
+# impact at the same speed is smaller by (1e8/7e10)^(2/5).
+area_scale = 0.073
+seed = 1
+
+[output]
+particles_file = "particles.csv"
+contacts_file = "contacts.csv"
+diagnostics_file = "diagnostics.csv"
+summary_file = "summary.json"
+snapshot_prefix = "snapshot-"
+snapshot_interval = 20000

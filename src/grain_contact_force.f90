@@ -157,6 +157,7 @@ contains
     a = sqrt(effective_radius*max(0.0_dp, contact%overlap))
     if (model%adhesion%model == 'jkr') &
       a = jkr_radius(contact%overlap, effective_radius, young, model%adhesion%work)
+    contact%area = pi*a*a
     call contact_coefficients(model, j == 0, effective_radius, effective_mass, a*a/effective_radius, &
       reference, elastic, kt, cn, ct)
     fc = pull_off(model%adhesion, effective_radius)*contact%adhesion_scale

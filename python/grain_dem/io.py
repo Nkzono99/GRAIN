@@ -23,7 +23,8 @@ def run_file(directory, name):
 @dataclass
 class Packing:
     """Sphere state; orientation is (n, 4) body-to-world [qw,qx,qy,qz], or
-    None for legacy products that did not record orientation.
+    None for legacy products that did not record orientation. charge is the
+    net particle charge [C], (n,), or None when [tribocharging] was not used.
     """
     ids: np.ndarray
     position: np.ndarray
@@ -31,6 +32,7 @@ class Packing:
     velocity: np.ndarray
     omega: np.ndarray
     orientation: np.ndarray | None = None
+    charge: np.ndarray | None = None
 
     def __post_init__(self):
         ids = np.asarray(self.ids)
@@ -57,6 +59,10 @@ class Packing:
             if (q.shape != (n, 4) or not np.isfinite(q).all() or np.any(np.abs(q) > 1 + 1e-10)
                     or np.any(np.abs(np.sum(q*q, axis=1) - 1) > 1e-10)):
                 raise ValueError("orientation must have shape (n, 4) and contain finite unit quaternions")
+        if self.charge is not None:
+            self.charge = np.asarray(self.charge, dtype=float)
+            if self.charge.shape != (n,) or not np.isfinite(self.charge).all():
+                raise ValueError("charge must have shape (n,) and finite values")
 
 
 def read_particles(path):
@@ -74,7 +80,9 @@ def read_particles(path):
             if not set(keys) <= columns:
                 raise ValueError("Missing quaternion CSV columns; all of qw,qx,qy,qz are required")
             orientation = [[float(row[k]) for k in keys] for row in rows]
-        return Packing(ids, vectors[0], [float(row["r"]) for row in rows], vectors[1], vectors[2], orientation)
+        charge = [float(row["charge_c"]) for row in rows] if "charge_c" in columns else None
+        return Packing(ids, vectors[0], [float(row["r"]) for row in rows], vectors[1], vectors[2], orientation,
+                       charge)
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"Invalid GRAIN particles CSV {path}: {exc}") from exc
 
@@ -98,9 +106,10 @@ def read_contacts(path):
 def read_snapshot(path):
     """Return (Packing, step, time_s); detect native stream endianness."""
     data = Path(path).read_bytes()
-    if len(data) < 36 or data[:12] not in (b"PEM3DSNP0001", b"PEM3DSNP0002"):
+    if len(data) < 36 or data[:12] not in (b"PEM3DSNP0001", b"PEM3DSNP0002", b"PEM3DSNP0003"):
         raise ValueError("Invalid snapshot header")
-    has_orientation = data[:12] == b"PEM3DSNP0002"
+    has_orientation = data[:12] != b"PEM3DSNP0001"
+    has_charge = data[:12] == b"PEM3DSNP0003"
     if data[12:16] == b"\x04\x03\x02\x01":
         endian = "<"
     elif data[12:16] == b"\x01\x02\x03\x04":
@@ -108,12 +117,13 @@ def read_snapshot(path):
     else:
         raise ValueError("Invalid snapshot byte-order marker")
     n, step, time = struct.unpack_from(endian + "iqd", data, 16)
-    stride = 116 if has_orientation else 84
+    stride = (116 if has_orientation else 84) + (8 if has_charge else 0)
     if n < 1 or step < 0 or not np.isfinite(time) or time < 0 or len(data) != 36 + stride * n:
         raise ValueError("Invalid or truncated snapshot")
     ids = np.frombuffer(data, dtype=endian + "i4", offset=36, count=n)
     values = np.frombuffer(data, dtype=endian + "f8", offset=36 + 4*n)
     radii = values[:n]
     xyz, velocity, omega = (values[n+3*n*i:n+3*n*(i+1)].reshape(n, 3) for i in range(3))
-    orientation = values[10*n:].reshape(n, 4) if has_orientation else None
-    return Packing(ids, xyz, radii, velocity, omega, orientation), step, time
+    orientation = values[10*n:14*n].reshape(n, 4) if has_orientation else None
+    charge = values[14*n:] if has_charge else None
+    return Packing(ids, xyz, radii, velocity, omega, orientation, charge), step, time

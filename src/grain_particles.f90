@@ -21,6 +21,9 @@ module grain_particles
     real(dp), allocatable :: position(:, :), velocity(:, :), omega(:, :)
     real(dp), allocatable :: orientation(:, :)
     real(dp), allocatable :: force(:, :), torque(:, :)
+    ! Optional contact-electrification state, allocated only while
+    ! [tribocharging] is active: net charge [C] and remaining site counts.
+    real(dp), allocatable :: charge(:), donors(:), acceptors(:)
   end type particles_t
 
 contains
@@ -64,6 +67,7 @@ contains
     real(dp), intent(in) :: radius, density, position(3), velocity(3)
     type(particles_t) :: next
     real(dp), allocatable :: x(:,:), v(:,:), w(:,:), radii(:)
+    real(dp), allocatable :: charge(:), donors(:), acceptors(:)
     integer :: n
     n = size(particles%id)
     allocate(x(3,n+1),v(3,n+1),w(3,n+1),radii(n+1))
@@ -81,6 +85,13 @@ contains
     next%image(:,:n) = particles%image
     next%force(:,:n) = particles%force
     next%torque(:,:n) = particles%torque
+    ! Electrification state keeps its old length; grain_tribocharging extends it.
+    call move_alloc(particles%charge, charge)
+    call move_alloc(particles%donors, donors)
+    call move_alloc(particles%acceptors, acceptors)
     particles = next
+    call move_alloc(charge, particles%charge)
+    call move_alloc(donors, particles%donors)
+    call move_alloc(acceptors, particles%acceptors)
   end subroutine
 end module grain_particles

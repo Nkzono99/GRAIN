@@ -91,6 +91,9 @@ def beach_geometry(packing, config, *, overlap="shrink", max_overlap=1e-3,
         mapping.append({"particle_id": int(pid), "beach_object_id": i+2,
                         "original_radius_m": float(radius), "exported_radius_m": float(radius*scale),
                         "vertical_exposure_fraction": float(exposure[i]), "subdivisions": subdivision})
+        # Contact charge is handed over in the receipt only: BEACH has no input for it yet.
+        if packing.charge is not None:
+            mapping[-1]["contact_charge_c"] = float(packing.charge[i])
     result = {"domain": {"box_min": box_min, "box_max": box_max, "periodic_axes": ["x", "y"]},
               "fields": {"boundary": "periodic2"}, "mesh": {"parts": parts}}
     receipt = {"schema": 1, "overlap_policy": overlap, "max_dem_overlap_ratio": measured,

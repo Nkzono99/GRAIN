@@ -138,6 +138,35 @@ class Products(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         read_snapshot(path)
 
+    def test_charge_columns_snapshot_v3_and_beach_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/'particles.csv'
+            header = 'id,x,y,z,r,vx,vy,vz,wx,wy,wz,qw,qx,qy,qz,charge_c,donor_sites,acceptor_sites'
+            path.write_text(header+'\n1,1,2,1,1,0,0,0,0,0,0,1,0,0,0,-3e-15,10,20\n'
+                            '2,4,2,1,1,0,0,0,0,0,0,1,0,0,0,3e-15,11,19\n')
+            p = read_particles(path)
+            np.testing.assert_array_equal(p.charge, [-3e-15, 3e-15])
+            config = {"domain": {"lengths": [8, 8, 0], "periodic_axes": ["x", "y"], "floor_offset": 0}}
+            _, receipt = export_beach(p, config)
+            self.assertEqual([x["contact_charge_c"] for x in receipt["particles"]], [-3e-15, 3e-15])
+            p.charge = None
+            _, receipt = export_beach(p, config)
+            self.assertNotIn("contact_charge_c", receipt["particles"][0])
+            snapshot = Path(directory)/'snapshot.bin'
+            for endian, marker in (('<', b'\x04\x03\x02\x01'), ('>', b'\x01\x02\x03\x04')):
+                body = struct.pack(endian+'2i20d', 1, 2, .01, .02, *range(18))
+                body += struct.pack(endian+'8d', 1, 0, 0, 0, 0, 1, 0, 0)+struct.pack(endian+'2d', -2e-15, 5e-16)
+                snapshot.write_bytes(b'PEM3DSNP0003'+marker+struct.pack(endian+'iqd', 2, 7, 0.5)+body)
+                p, step, time = read_snapshot(snapshot)
+                self.assertEqual((step, time), (7, 0.5))
+                np.testing.assert_array_equal(p.charge, [-2e-15, 5e-16])
+                np.testing.assert_array_equal(p.orientation, [[1, 0, 0, 0], [0, 1, 0, 0]])
+                snapshot.write_bytes(snapshot.read_bytes()[:-8])
+                with self.assertRaisesRegex(ValueError, "truncated"):
+                    read_snapshot(snapshot)
+        with self.assertRaisesRegex(ValueError, "charge"):
+            Packing([1], [[0, 0, 0]], [1], [[0, 0, 0]], [[0, 0, 0]], charge=[np.nan])
+
     def test_csv_orientation_and_legacy_products(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/'particles.csv'

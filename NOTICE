@@ -27,6 +27,11 @@ No code is taken from the unlicensed CS12-Laboratory/PEM repository.
 Contact with the original author/laboratory described in docs/design.md remains
 pending; this notice does not imply that such contact has occurred.
 
+src/tribocharging.f90 is a copy of the contact-electrification kernels of
+tribocharging-fortran (https://github.com/Nkzono99/tribocharging-fortran,
+MPL-2.0, same authors). The donor-acceptor model implements the published
+equations of Zhang, Ozel & Hartzell (2024); no LIGGGHTS source code is used.
+
 toml-f v0.5.1 is an external fpm dependency, licensed under Apache-2.0 OR MIT.
 Its original notices remain with the dependency.
 

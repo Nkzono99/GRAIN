@@ -12,6 +12,7 @@ module grain_checkpoint
   private
   public :: write_checkpoint, read_checkpoint, write_snapshot
   character(len=12), parameter :: magic = 'PEM3DCK0004'
+  character(len=8), parameter :: charge_magic = 'TRIBO001'
   interface
     function rename_file(old,new) bind(C,name='rename') result(stat)
       import c_char,c_int
@@ -20,13 +21,16 @@ module grain_checkpoint
     end function
   end interface
 contains
-  subroutine write_checkpoint(path,signature,step,p,c,state,error)
+  ! floor_charge is passed exactly when [tribocharging] is active; the charge
+  ! block is then appended after the contacts. Files without it are unchanged.
+  subroutine write_checkpoint(path,signature,step,p,c,state,error,floor_charge)
     character(len=*), intent(in) :: path,signature
     integer(i64), intent(in) :: step
     type(particles_t), intent(in) :: p
     type(contacts_t), intent(in) :: c
     type(deposition_state_t), intent(in) :: state
     character(len=:), allocatable, intent(out) :: error
+    real(dp), intent(in), optional :: floor_charge
     integer :: unit,stat,close_stat,n,k
     integer, allocatable :: row(:)
     character(len=512) :: message
@@ -46,6 +50,18 @@ contains
       if (stat /= 0) exit
       call write_contact(unit,c%item(k),stat)
     end do
+    if (stat == 0 .and. present(floor_charge)) then
+      if (.not. allocated(p%charge)) then
+        stat = 1
+        message = 'tribocharging state is not initialized'
+      else if (size(p%charge) /= n) then
+        stat = 1
+        message = 'tribocharging state does not match the particle count'
+      else
+        write(unit,iostat=stat,iomsg=message) charge_magic,floor_charge,p%charge,p%donors,p%acceptors
+        if (stat == 0 .and. c%n > 0) write(unit,iostat=stat,iomsg=message) c%item(:c%n)%area_charged
+      end if
+    end if
     if (stat == 0) then
       inquire(unit=unit,size=bytes)
       call file_checksum(unit,bytes,checksum,stat)
@@ -60,7 +76,7 @@ contains
     if (stat /= 0) error = 'Cannot atomically replace checkpoint '//path
   end subroutine
 
-  subroutine read_checkpoint(path,signature,max_particles,step,p,c,state,error)
+  subroutine read_checkpoint(path,signature,max_particles,step,p,c,state,error,floor_charge)
     character(len=*), intent(in) :: path,signature
     integer, intent(in) :: max_particles
     integer(i64), intent(out) :: step
@@ -68,7 +84,10 @@ contains
     type(contacts_t), intent(out) :: c
     type(deposition_state_t), intent(out) :: state
     character(len=:), allocatable, intent(out) :: error
+    real(dp), intent(out), optional :: floor_charge
     character(len=12) :: marker
+    character(len=len(charge_magic)) :: charge_marker
+    real(dp), allocatable :: area_charged(:)
     character(len=:), allocatable :: saved_signature
     character(len=512) :: message
     integer :: unit,stat,n,length,k,i,j
@@ -114,6 +133,16 @@ contains
         if (stat /= 0) exit
       end do
       if (stat /= 0) exit
+      if (present(floor_charge)) then
+        allocate(p%charge(n),p%donors(n),p%acceptors(n),area_charged(c%n))
+        read(unit,iostat=stat) charge_marker,floor_charge,p%charge,p%donors,p%acceptors,area_charged
+        if (stat /= 0) exit
+        if (charge_marker /= charge_magic) exit
+        if (.not. ieee_is_finite(floor_charge) .or. any(.not. ieee_is_finite(p%charge)) .or. &
+            any(.not. (p%donors >= 0)) .or. any(.not. (p%acceptors >= 0)) .or. &
+            any(.not. (area_charged >= 0))) exit
+        if (c%n > 0) c%item(:c%n)%area_charged = area_charged
+      end if
       inquire(unit=unit,pos=position)
       if (position /= bytes-7) exit
       if (any(p%id /= [(i,i=1,n)]) .or. any(p%radius <= 0) .or. any(p%mass <= 0) .or. any(p%inertia <= 0)) exit
@@ -207,6 +236,12 @@ contains
     character(len=20) :: suffix
     character(len=512) :: message
     integer :: unit,stat,close_stat
+    if (allocated(p%charge)) then
+      if (size(p%charge) /= size(p%id)) then
+        error = 'Cannot write snapshot: tribocharging state does not match the particle count.'
+        return
+      end if
+    end if
     write(suffix,'(i12.12)') step
     open(newunit=unit,file=prefix//trim(suffix)//'.bin',status='replace',access='stream',form='unformatted', &
       action='write',iostat=stat,iomsg=message)
@@ -214,8 +249,14 @@ contains
       error = 'Cannot open snapshot: '//trim(message)
       return
     end if
-    write(unit,iostat=stat,iomsg=message) 'PEM3DSNP0002',int(z'01020304',int32),int(size(p%id),int32), &
-      step,step*dt,int(p%id,int32),p%radius,p%position,p%velocity,p%omega,p%orientation
+    ! Version 3 appends the particle charge; it is written only with [tribocharging].
+    if (allocated(p%charge)) then
+      write(unit,iostat=stat,iomsg=message) 'PEM3DSNP0003',int(z'01020304',int32),int(size(p%id),int32), &
+        step,step*dt,int(p%id,int32),p%radius,p%position,p%velocity,p%omega,p%orientation,p%charge
+    else
+      write(unit,iostat=stat,iomsg=message) 'PEM3DSNP0002',int(z'01020304',int32),int(size(p%id),int32), &
+        step,step*dt,int(p%id,int32),p%radius,p%position,p%velocity,p%omega,p%orientation
+    end if
     close(unit,iostat=close_stat)
     if (stat /= 0 .or. close_stat /= 0) error = 'Cannot write snapshot: '//trim(message)
   end subroutine

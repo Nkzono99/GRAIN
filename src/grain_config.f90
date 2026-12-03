@@ -9,6 +9,7 @@ module grain_config
   use grain_vectors, only: norm
   use grain_orientation, only: valid_orientation
   use grain_vibration, only: vibration_t, vibration_end
+  use grain_tribocharging, only: tribocharging_t
   use tomlf, only: toml_table, toml_array, toml_key, toml_error, toml_parse, toml_serialize, get_value, toml_len => len
   implicit none
   private
@@ -22,6 +23,7 @@ module grain_config
     type(contact_model_t) :: contact
     type(deposition_t) :: deposition
     type(vibration_t) :: vibration
+    type(tribocharging_t) :: tribocharging
     real(dp) :: radius = 0.0_dp, density = 0.0_dp
     real(dp), allocatable :: positions(:, :), velocities(:, :), angular_velocities(:, :)
     real(dp), allocatable :: orientations(:, :)
@@ -114,7 +116,8 @@ contains
     integer :: stat, n, i
 
     call check_keys(table, [character(len=16) :: 'run', 'domain', 'particles', 'output', &
-      'material', 'contact', 'rolling', 'adhesion', 'deposition', 'checkpoint', 'vibration'], '', error)
+      'material', 'contact', 'rolling', 'adhesion', 'deposition', 'checkpoint', 'vibration', &
+      'tribocharging'], '', error)
     if (allocated(error)) return
 
     call get_section(table, 'run', section, error)
@@ -323,6 +326,8 @@ contains
     if (allocated(error)) return
     if (table%has_key('vibration')) call read_vibration_settings(table,config,error)
     if (allocated(error)) return
+    if (table%has_key('tribocharging')) call read_tribocharging_settings(table,config,error)
+    if (allocated(error)) return
     ! Bind checkpoints to every physical/deposition setting; output paths,
     ! restart controls and the final step limit may change on continuation.
     call table%delete('output')
@@ -377,6 +382,133 @@ contains
       error = 'vibration end time must be finite.'
     if (config%deposition%mode == 'rain') error = 'vibration currently supports settle, settle_then_adhere or explicit particles.'
   end subroutine read_vibration_settings
+
+  subroutine read_tribocharging_settings(table,config,error)
+    type(toml_table), intent(inout) :: table
+    type(config_t), intent(inout) :: config
+    character(len=:), allocatable, intent(inout) :: error
+    type(toml_table), pointer :: section
+    character(len=:), allocatable :: name
+    type(toml_key), allocatable :: keys(:)
+    integer(i64) :: sign_value
+    integer :: stat
+    call get_section(table,'tribocharging',section,error)
+    if (allocated(error)) return
+    call check_keys(section,[character(len=24) :: 'model','stochastic','seed','site_length','patch_length', &
+      'donor_fraction','acceptor_fraction','transfer_probability','carrier_sign','area_scale', &
+      'repelling_field','breakdown_field','breakdown','area_increment', &
+      'floor_exchange','floor_donor_fraction','floor_acceptor_fraction'], &
+      'tribocharging.',error)
+    if (allocated(error)) return
+    call get_value(section,'model',name,stat=stat)
+    if (stat /= 0 .or. .not. allocated(name)) then
+      error = 'tribocharging.model must be "none" or "donor_acceptor".'
+      return
+    end if
+    associate (t => config%tribocharging)
+      select case (name)
+      case ('none')
+        call section%get_keys(keys)
+        if (size(keys) > 1) error = 'tribocharging.model="none" cannot include model parameters.'
+        return
+      case ('donor_acceptor')
+        t%model = name
+      case default
+        error = 'tribocharging.model must be "none" or "donor_acceptor".'
+        return
+      end select
+      if (config%contact%normal == 'none') then
+        error = '[tribocharging] requires an active contact.normal model.'
+        return
+      end if
+      if (len(config%shape_file) > 0 .or. size(config%shape_files) > 0) then
+        error = '[tribocharging] supports spheres only; rigid clumps are not implemented.'
+        return
+      end if
+      call read_real(section,'site_length','tribocharging.site_length',t%site_length,error)
+      call read_real(section,'donor_fraction','tribocharging.donor_fraction',t%donor_fraction,error)
+      call read_real(section,'acceptor_fraction','tribocharging.acceptor_fraction',t%acceptor_fraction,error)
+      call read_real(section,'transfer_probability','tribocharging.transfer_probability', &
+        t%transfer_probability,error)
+      if (allocated(error)) return
+      t%patch_length = t%site_length
+      if (section%has_key('patch_length')) &
+        call read_real(section,'patch_length','tribocharging.patch_length',t%patch_length,error)
+      if (section%has_key('area_scale')) &
+        call read_real(section,'area_scale','tribocharging.area_scale',t%area_scale,error)
+      if (section%has_key('repelling_field')) &
+        call read_real(section,'repelling_field','tribocharging.repelling_field',t%repelling_field,error)
+      if (section%has_key('breakdown_field')) &
+        call read_real(section,'breakdown_field','tribocharging.breakdown_field',t%breakdown_field,error)
+      if (section%has_key('breakdown')) then
+        call get_value(section,'breakdown',name,stat=stat)
+        if (stat /= 0) name = ''
+        select case (name)
+        case ('upper','lower','stochastic')
+          t%breakdown = name
+        case default
+          error = 'tribocharging.breakdown must be "upper", "lower" or "stochastic".'
+        end select
+      end if
+      if (section%has_key('area_increment')) then
+        call get_value(section,'area_increment',name,stat=stat)
+        if (stat /= 0) name = ''
+        select case (name)
+        case ('new_maximum','any_increase')
+          t%area_increment = name
+        case default
+          error = 'tribocharging.area_increment must be "new_maximum" or "any_increase".'
+        end select
+      end if
+      t%floor_donor_fraction = t%donor_fraction
+      t%floor_acceptor_fraction = t%acceptor_fraction
+      if (section%has_key('floor_donor_fraction')) call read_real(section,'floor_donor_fraction', &
+        'tribocharging.floor_donor_fraction',t%floor_donor_fraction,error)
+      if (section%has_key('floor_acceptor_fraction')) call read_real(section,'floor_acceptor_fraction', &
+        'tribocharging.floor_acceptor_fraction',t%floor_acceptor_fraction,error)
+      if (section%has_key('seed')) call read_integer(section,'seed',t%seed,0,error)
+      if (allocated(error)) return
+      if (section%has_key('carrier_sign')) then
+        call get_value(section,'carrier_sign',sign_value,stat=stat)
+        if (stat /= 0) sign_value = 0
+        if (sign_value /= 1_i64 .and. sign_value /= -1_i64) then
+          error = 'tribocharging.carrier_sign must be -1 (electrons) or 1.'
+          return
+        end if
+        t%carrier_sign = int(sign_value)
+      end if
+      if (section%has_key('stochastic')) then
+        call get_value(section,'stochastic',t%stochastic,stat=stat)
+        if (stat /= 0) error = 'tribocharging.stochastic must be a boolean.'
+      end if
+      if (section%has_key('floor_exchange')) then
+        call get_value(section,'floor_exchange',t%floor_exchange,stat=stat)
+        if (stat /= 0) error = 'tribocharging.floor_exchange must be a boolean.'
+      end if
+      if (allocated(error)) return
+      if (t%site_length < 1.0e-11_dp .or. t%patch_length < t%site_length) then
+        error = 'tribocharging.site_length must be at least 1e-11 m and patch_length at least site_length.'
+      else if (t%patch_length/t%site_length > 1.0e4_dp) then
+        error = 'tribocharging.patch_length must not exceed 1e4 site lengths.'
+      else if (min(t%donor_fraction,t%acceptor_fraction) < 0 .or. t%donor_fraction+t%acceptor_fraction > 1) then
+        error = 'tribocharging donor and acceptor fractions must be nonnegative and sum to at most 1.'
+      else if (min(t%floor_donor_fraction,t%floor_acceptor_fraction) < 0 .or. &
+          t%floor_donor_fraction+t%floor_acceptor_fraction > 1) then
+        error = 'tribocharging floor fractions must be nonnegative and sum to at most 1.'
+      else if (t%transfer_probability < 0 .or. t%transfer_probability > 1) then
+        error = 'tribocharging.transfer_probability must lie in [0, 1].'
+      else if (t%area_scale <= 0) then
+        error = 'tribocharging.area_scale must be positive.'
+      else if (t%repelling_field < 0 .or. t%breakdown_field < 0) then
+        error = 'tribocharging.repelling_field and breakdown_field must be nonnegative (0 disables them).'
+      else if (t%breakdown_field <= 0 .and. section%has_key('breakdown')) then
+        error = 'tribocharging.breakdown requires a positive breakdown_field.'
+      else if (.not. t%floor_exchange .and. (section%has_key('floor_donor_fraction') .or. &
+          section%has_key('floor_acceptor_fraction'))) then
+        error = 'tribocharging floor fractions require floor_exchange = true.'
+      end if
+    end associate
+  end subroutine read_tribocharging_settings
 
   subroutine resolve_path(filename,path)
     character(len=*), intent(in) :: filename

@@ -63,7 +63,7 @@ KUDPC ではビルドと計算を計算ノードで行います。
 | 目的 | 文書 |
 |---|---|
 | インストールして例題を動かす | [はじめての計算](docs/getting-started.md) |
-| 堆積配置を作る | [堆積配置を作る](docs/guide/packing.md)、[半径分布](docs/guide/radius-distributions.md)、[箱・床の振動](docs/guide/vibration.md) |
+| 堆積配置を作る | [堆積配置を作る](docs/guide/packing.md)、[半径分布](docs/guide/radius-distributions.md)、[箱・床の振動](docs/guide/vibration.md)、[接触帯電](docs/guide/tribocharging.md) |
 | 結果を調べる・渡す | [解析と可視化](docs/guide/analysis.md)、[BEACH への受け渡し](docs/guide/beach-export.md)、[runops で運用する](docs/guide/runops.md) |
 | 仕様を引く | [入力パラメータ一覧](docs/reference/input.md)、[出力ファイル](docs/reference/output.md)、[物理モデルと数値法](docs/reference/models.md) |
 | 検証を確かめる | [検証](docs/validation.md)、[検証記録](docs/records/README.md) |

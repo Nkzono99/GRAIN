@@ -41,7 +41,9 @@ def compare_particle_columns(reference, replay):
         after = list(reader)
     legacy = 'id,x,y,z,r,vx,vy,vz,wx,wy,wz'.split(',')
     oriented = legacy + ['qw', 'qx', 'qy', 'qz']
-    if columns not in (legacy, oriented) or new_columns not in (columns, oriented):
+    charged = oriented + ['charge_c', 'donor_sites', 'acceptor_sites']
+    if (columns not in (legacy, oriented, charged) or new_columns not in (columns, oriented, charged)
+            or not set(columns) <= set(new_columns)):
         return False
     return bool(before) and len(before) == len(after) and all(
         all(a[k] == b[k] for k in columns) for a, b in zip(before, after))

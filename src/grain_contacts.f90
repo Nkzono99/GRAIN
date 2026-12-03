@@ -28,6 +28,8 @@ module grain_contacts
     real(dp) :: previous_arm_i = 0.0_dp, previous_arm_j = 0.0_dp
     ! Share of the pull-off force; spheres keep 1, rigid-clump proxies may split it.
     real(dp) :: adhesion_scale = 1.0_dp
+    ! Current contact area and the part of it already used for charge exchange.
+    real(dp) :: area = 0.0_dp, area_charged = 0.0_dp
   end type contact_t
 
   type :: contacts_t
@@ -165,6 +167,7 @@ contains
         entry%previous_normal = old%item(k)%normal
         entry%previous_arm_i = old%item(k)%arm_i
         entry%previous_arm_j = old%item(k)%arm_j
+        entry%area_charged = old%item(k)%area_charged
     end if
     if (contacts%n == size(contacts%item)) then
       allocate(grown(2*size(contacts%item)))

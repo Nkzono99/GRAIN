@@ -32,6 +32,13 @@ id,x,y,z,r,vx,vy,vz,wx,wy,wz,qw,qx,qy,qz
 
 周期境界を横切った回数は内部で保持しますが、この CSV には書きません。
 
+[`[tribocharging]`](input.md#tribocharging) を使うと、末尾に次の 3 列が加わります。
+
+| 列 | 内容 |
+|---|---|
+| `charge_c` [C] | 粒子の正味の電荷 |
+| `donor_sites`, `acceptor_sites` | 残っている donor・acceptor のサイト数 |
+
 ## contacts.csv
 
 `contacts_file` を指定すると、現在の接点を 1 接点 1 行で書きます。接点がなくてもヘッダーは書きます。
@@ -66,6 +73,7 @@ JKR では、幾何学的に離れていても過去に接触してまだ破断�
 | `max_overlap_ratio` | 最大の `δ/min(Ri, Rj)`（床は `δ/Ri`） |
 | `force_ratio` | 残留力 `\|F\|/(mg)` と残留トルク `\|T\|/(mgr)` の最大値 |
 | `kinetic_scope` | 静止判定に使ったエネルギーの範囲 |
+| `particle_charge_c`, `floor_charge_c` | `[tribocharging]` を使うときだけ。粒子の総電荷と床が受け取った電荷 [C]。和は 0 |
 
 | `status` | 意味 |
 |---|---|
@@ -116,12 +124,17 @@ Python では `grain_dem.io.read_snapshot(path)` が `(Packing, step, time_s)` �
 識別子は旧名 PEM3D のまま互換のために残しています。Python は姿勢のない旧形式 v1
 （`PEM3DSNP0001`、`36 + 84 n` byte）も読み、その場合 `Packing.orientation` は `None` です。
 
+`[tribocharging]` を使うと形式 v3（`PEM3DSNP0003`、全長 `36 + 124 n` byte）になり、
+v2 の末尾に粒子の電荷 [C]（float64 × n）が続きます。`Packing.charge` で読めます。
+
 ## checkpoint
 
 同じビルド環境で再開するための native stream 形式（現行 `PEM3DCK0004`）です。
 粒子の状態と姿勢、接点の周期像キー、接線・MDR・転がりの履歴、乱数の状態、
 次の投入時刻、付着の段階、連続静止のカウンタを保存します。
 書き込みは同じディレクトリの一時ファイルからの rename で行い、Adler-32 で破損を検出します。
+`[tribocharging]` を使うと、接点の後に識別子 `TRIBO001`、床の電荷、粒子の電荷と残りのサイト数、
+接点ごとの使用済み接触面積を追加で保存します。使わない場合のファイルは従来と同じです。
 
 再開の規則:
 

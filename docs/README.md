@@ -12,6 +12,7 @@
 | [非球形剛体](guide/rigid-clumps.md) | Apollo CT形状のOBJ変換、球集合による接触と回転、降下アニメーション |
 | [レゴリスモデル集](guide/regolith-library.md) | 同梱24形状の取り出し、STL再変換、座標系とデータ利用条件 |
 | [箱・床の振動](guide/vibration.md) | 振動の設定、無振動の対照、座標系 |
+| [接触帯電](guide/tribocharging.md) | donor–acceptor モデルの設定、粒径による極性、出力、制限 |
 | [解析と可視化](guide/analysis.md) | 充填率と配位数、Python からの読み込み、図・動画・HTML |
 | [BEACH への受け渡し](guide/beach-export.md) | 重なりの処理、メッシュの分割、粒子 ID の対応 |
 | [runops で運用する](guide/runops.md) | project の準備、case と run、成否の判定、再開 |

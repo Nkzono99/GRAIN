@@ -14,6 +14,7 @@ program grain
   use grain_io, only: write_particles_csv, write_contacts_csv, write_summary
   use grain_checkpoint, only: read_checkpoint, write_checkpoint, write_snapshot
   use grain_clump_simulator, only: run_clumps
+  use grain_tribocharging, only: initialize_tribocharging, tribocharge_step
   implicit none
   type(config_t) :: config
   type(particles_t) :: particles
@@ -25,7 +26,7 @@ program grain
   character(len=512) :: message
   integer :: arg_length, diagnostics_unit, stat, max_particles
   integer(i64) :: step, completed
-  logical :: generated, changed
+  logical :: generated, changed, charging
   real(dp) :: kinetic, overlap, force_ratio, kinetic_limit, force_limit
   real(dp) :: translation,rotation,stopping_kinetic
   real(dp) :: box_position(3),box_velocity(3),box_acceleration(3),old_gravity(3),time
@@ -61,11 +62,19 @@ program grain
   completed = 0
   max_particles = size(particles%id)
   if (generated) max_particles = config%deposition%count
+  charging = config%tribocharging%model /= 'none'
   if (len(config%restart_file) > 0) then
-    call read_checkpoint(config%restart_file,config%signature,max_particles,completed,particles,contacts,deposition,error)
+    if (charging) then
+      call read_checkpoint(config%restart_file,config%signature,max_particles,completed,particles,contacts, &
+        deposition,error,config%tribocharging%floor_charge)
+    else
+      call read_checkpoint(config%restart_file,config%signature,max_particles,completed,particles,contacts, &
+        deposition,error)
+    end if
     if (allocated(error)) call fail(error)
     if (completed > config%steps) call fail('run.steps is earlier than the checkpoint step.')
   end if
+  call initialize_tribocharging(config%tribocharging,particles)
   model = config%contact
   moving_domain = config%domain
   call box_motion(config%vibration,completed*config%dt,box_position,box_velocity,box_acceleration)
@@ -82,6 +91,8 @@ program grain
     if (allocated(error)) call fail(error)
     call update_forces(particles, moving_domain, model, contacts, 0.0_dp, error)
     if (allocated(error)) call fail(error)
+    ! Contacts that already exist in the initial configuration exchange charge too.
+    if (charging) call tribocharge_step(config%tribocharging,0_i64,particles,contacts)
   end if
   if (len(config%diagnostics_file) > 0) then
     open(newunit=diagnostics_unit,file=config%diagnostics_file,status='replace',action='write',iostat=stat,iomsg=message)
@@ -115,6 +126,7 @@ program grain
       call step_dem(particles, moving_domain, model, contacts, config%dt, error)
     end if
     if (allocated(error)) call fail(error)
+    if (charging) call tribocharge_step(config%tribocharging,step,particles,contacts)
     completed = step
     if (modulo(step,int(config%deposition%check_interval,i64)) == 0) then
       call measure_state(particles,config%domain,contacts,kinetic,overlap,force_ratio,translation,rotation)
@@ -160,8 +172,7 @@ program grain
     end if
     if (config%checkpoint_interval > 0) then
       if (modulo(step,int(config%checkpoint_interval,i64)) == 0) then
-        call write_checkpoint(config%checkpoint_file,config%signature,step,particles,contacts,deposition,error)
-        if (allocated(error)) call fail(error)
+        call save_checkpoint(step)
       end if
     end if
     if (config%snapshot_interval > 0) then
@@ -180,8 +191,7 @@ program grain
     call fail('Non-finite final state; check input magnitudes and run duration.')
   end if
   if (len(config%checkpoint_file) > 0) then
-    call write_checkpoint(config%checkpoint_file,config%signature,completed,particles,contacts,deposition,error)
-    if (allocated(error)) call fail(error)
+    call save_checkpoint(completed)
   end if
   call write_particles_csv(config%particles_file, particles, error)
   if (allocated(error)) call fail(error)
@@ -195,8 +205,14 @@ program grain
   if (deposition%converged .and. config%deposition%kinetic_scope == 'translation') status = 'geometry_converged'
   call measure_state(particles,config%domain,contacts,kinetic,overlap,force_ratio,translation,rotation)
   if (len(config%summary_file) > 0) then
-    call write_summary(config%summary_file,status,completed,config%dt,size(particles%id), &
-      contacts%n,kinetic,overlap,force_ratio,error,translation,rotation,config%deposition%kinetic_scope)
+    if (charging) then
+      call write_summary(config%summary_file,status,completed,config%dt,size(particles%id), &
+        contacts%n,kinetic,overlap,force_ratio,error,translation,rotation,config%deposition%kinetic_scope, &
+        sum(particles%charge),config%tribocharging%floor_charge)
+    else
+      call write_summary(config%summary_file,status,completed,config%dt,size(particles%id), &
+        contacts%n,kinetic,overlap,force_ratio,error,translation,rotation,config%deposition%kinetic_scope)
+    end if
     if (allocated(error)) call fail(error)
   end if
   print '(a,i0,a,es16.8e3,3a)', 'Completed ', completed, ' steps; time = ', &
@@ -204,6 +220,17 @@ program grain
   print '(a,i0,2a)', 'Wrote ', size(particles%id), ' particles to ', config%particles_file
 
 contains
+
+  subroutine save_checkpoint(at_step)
+    integer(i64), intent(in) :: at_step
+    if (charging) then
+      call write_checkpoint(config%checkpoint_file,config%signature,at_step,particles,contacts,deposition,error, &
+        config%tribocharging%floor_charge)
+    else
+      call write_checkpoint(config%checkpoint_file,config%signature,at_step,particles,contacts,deposition,error)
+    end if
+    if (allocated(error)) call fail(error)
+  end subroutine save_checkpoint
 
   subroutine fail(message)
     character(len=*), intent(in) :: message
