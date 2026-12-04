@@ -206,7 +206,8 @@ S(u)     = 10u³ − 15u⁴ + 6u⁵        # 両端の ramp_cycles 周期にか�
 ## 実装していないもの
 
 - ねじり抵抗、有限の壁（床以外の平面）、粒子間のクーロン力、BEACH の静電力の読み込み
-- 塑性変形、非球形粒子、並列化（OpenMP・MPI）
+- 塑性変形、並列化（OpenMP・MPI）
+- 非球形粒子は実験的な剛体だけです（[球集合の clump](../guide/rigid-clumps.md)、[level-set 剛体](../guide/levelset-bodies.md)）
 
 今後の予定は [設計と開発の経緯](../design.md#今後) にあります。
 
