@@ -6,11 +6,13 @@ module grain_checkpoint
   use grain_kinds, only: dp, i64
   use grain_particles, only: particles_t, initialize_particles
   use grain_orientation, only: valid_orientation
-  use grain_contacts, only: contacts_t, contact_t
+  use grain_contact_types, only: contacts_t, contact_t, mdr_spring_count
+  use grain_contact_exchange, only: gather_checkpoint_history, discard_remote_springs
   use grain_deposition, only: deposition_state_t
+  use grain_mpi, only: mpi_rank
   implicit none
   private
-  public :: write_checkpoint, read_checkpoint, write_snapshot
+  public :: write_checkpoint, write_distributed_checkpoint, read_checkpoint, write_snapshot
   character(len=12), parameter :: magic = 'PEM3DCK0004'
   character(len=8), parameter :: charge_magic = 'TRIBO001'
   interface
@@ -21,6 +23,22 @@ module grain_checkpoint
     end function
   end interface
 contains
+  ! All ranks call this entry point. The file codec only sees the complete state on rank 0.
+  subroutine write_distributed_checkpoint(path, signature, step, particles, contacts, state, error, floor_charge)
+    character(len=*), intent(in) :: path, signature
+    integer(i64), intent(in) :: step
+    type(particles_t), intent(in) :: particles
+    type(contacts_t), intent(inout) :: contacts
+    type(deposition_state_t), intent(in) :: state
+    character(len=:), allocatable, intent(out) :: error
+    real(dp), intent(in), optional :: floor_charge
+
+    call gather_checkpoint_history(contacts)
+    if (mpi_rank /= 0) return
+    call write_checkpoint(path, signature, step, particles, contacts, state, error, floor_charge)
+    if (contacts%history_distributed) call discard_remote_springs(contacts)
+  end subroutine write_distributed_checkpoint
+
   ! floor_charge is passed exactly when [tribocharging] is active; the charge
   ! block is then appended after the contacts. Files without it are unchanged.
   subroutine write_checkpoint(path,signature,step,p,c,state,error,floor_charge)
@@ -192,7 +210,7 @@ contains
     read(unit,iostat=stat) c%i,c%j,c%shift,c%key,c%normal,c%overlap,c%arm_i,c%arm_j,c%tangent,c%stiffness, &
       c%micro_span,c%micro_radius,c%rolling,c%mr,c%fn,c%ft,c%previous_normal,c%previous_arm_i,c%previous_arm_j,n
     if (stat /= 0) return
-    if (n /= 0 .and. n /= 128) then
+    if (n /= 0 .and. n /= mdr_spring_count) then
       stat = 1
       return
     end if

@@ -11,7 +11,7 @@
 - **出力:** 粒子・接点の CSV、静止判定の要約、途中の snapshot、再開用の checkpoint。粒子の姿勢も記録します
 - **後処理:** 充填率と配位数の高さ分布、3D 図と動画、BEACH の球・床メッシュへの変換、runops での運用
 
-標準の粒子は解析的な真球で、計算は直列です。実験的に、[実測OBJ形状を球集合で近似する非球形剛体](docs/guide/rigid-clumps.md)と、
+標準の粒子は解析的な真球です。実験的に、[実測OBJ形状を球集合で近似する非球形剛体](docs/guide/rigid-clumps.md)と、
 [CT 表面の距離場で接触させる level-set 剛体](docs/guide/levelset-bodies.md)の接触・回転にも対応します。
 複数形状を同じ計算に混ぜ、実測形状のMP4とボクセル占有率を出力できます。
 80 球の月面条件の配置を作って BEACH の case に変換するところまで検証しています
@@ -28,7 +28,7 @@
 
 ## インストール
 
-Python 3.11 以上、Bash、Git、Fortran コンパイラ（gfortran または Intel ifx）が必要です。
+Python 3.11 以上、Bash、Git、Fortran コンパイラ（gfortran または Intel ifx）、C++ コンパイラ（g++）が必要です。
 pip が Python の CLI `grain` と Fortran の実行ファイル `grain-sim` をまとめてビルドします。
 
 ```bash
@@ -45,6 +45,9 @@ source から開発する場合は [はじめての計算](docs/getting-started.
 入力はすべて 1 つの TOML ファイルに書きます（SI 単位）。以下は venv を有効にした状態の例です。
 全キーの型・単位・既定値・指定条件は [入力パラメータ一覧](docs/reference/input.md) にあります。
 BEACH のテンプレートなどの例題は source の `examples/` にあります。
+
+既定は 1 スレッドです。粒子や接点の多い計算は `OMP_NUM_THREADS=4 grain-sim grain.toml` のように実行できます。
+真球の接触探索を複数ランクに分担する場合は、[MPI ビルドと起動手順](docs/guide/mpi.md)を参照してください。
 
 ```bash
 source .venv/bin/activate
@@ -74,11 +77,10 @@ KUDPC ではビルドと計算を計算ノードで行います。
 
 ## ライセンス
 
-GRAIN 独自のコードは [MPL-2.0](LICENSE) です。接触力のファイル `src/grain_contact_force.f90` は、
-高橋さんの 2 次元 DEM（`src/dem_valid.f90`）からの移植で、
-MIT と元の著作権表示（[LICENSES/MIT-Takahashi.txt](LICENSES/MIT-Takahashi.txt)）を保っています。
+GRAIN 独自のコードは [MPL-2.0](LICENSE) です。接触力の実装の一部は高橋さんの 2 次元 DEM（`src/dem_valid.f90`）から移植しました。
+`src/grain_contact_law.f90` と `src/grain_contact_force.f90` は MIT と元の著作権表示を保っています。[LICENSES/MIT-Takahashi.txt](LICENSES/MIT-Takahashi.txt)
 Apolloの実測形状にはNISTのデータ利用条件を適用します。
-配布全体の表記は `MPL-2.0 AND MIT AND LicenseRef-NIST-Data` です。
+配布全体の表記は `MPL-2.0 AND MIT AND Apache-2.0 AND LicenseRef-NIST-Data` です。
 出典と依存ライブラリは [NOTICE](NOTICE) を参照してください。
 
 ## 再利用できるレゴリスモデル

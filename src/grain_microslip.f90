@@ -4,7 +4,7 @@
 module grain_microslip
   use grain_kinds, only: dp
   use grain_vectors, only: norm, transport_tangent, spin_tangent
-  use grain_contacts, only: contact_t
+  use grain_contact_types, only: contact_t, mdr_spring_count
   implicit none
   private
   public :: microslip_force
@@ -13,7 +13,7 @@ contains
     type(contact_t), intent(inout) :: c
     real(dp), intent(in) :: a,kt,ct,load,mu,radius,young,mass,vn,vt(3),increment(3),angle,dt
     real(dp) :: predicted,elastic_k,dx,lo,hi,width,old_width,ks,cap,force(3),damp(3),magnitude
-    real(dp) :: old_span,coordinate,fraction,old(3,128)
+    real(dp) :: old_span,coordinate,fraction,old(3,mdr_spring_count)
     integer :: s,j
     if (a <= 0 .or. load <= 0 .or. mu <= 0) then
       if (allocated(c%micro)) c%micro = 0
@@ -21,7 +21,7 @@ contains
       return
     end if
     if (.not. allocated(c%micro)) then
-      allocate(c%micro(3,128),source=0.0_dp)
+      allocate(c%micro(3,mdr_spring_count),source=0.0_dp)
       elastic_k = (4.0_dp/3)*young*sqrt(radius)
       predicted = (5*mass*vn**2/(4*elastic_k)+max(c%overlap,0.0_dp)**2.5_dp)**0.4_dp
       c%micro_span = 1.25_dp*max(a,sqrt(radius*predicted))

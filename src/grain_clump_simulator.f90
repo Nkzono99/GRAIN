@@ -8,13 +8,13 @@ module grain_clump_simulator
   use grain_kinds, only: dp,i64,pi
   use grain_config, only: config_t
   use grain_particles, only: particles_t,initialize_particles
-  use grain_contacts, only: contacts_t
+  use grain_contact_types, only: contacts_t
   use grain_contact_force, only: update_forces,contact_model_t
   use grain_domain, only: domain_t,wrap_particles,minimum_image
-  use grain_deposition, only: deposition_t,deposition_state_t,initialize_deposition,insert_rain,uniform
+  use grain_deposition, only: deposition_t,deposition_state_t,initialize_deposition,insert_rain,uniform,check_settling
   use grain_rigid, only: clump_shape_t,read_clump,rotation_matrix,rigid_omega,rigid_drift
   use grain_vectors, only: cross
-  use grain_io, only: write_particles_csv,write_contacts_csv,write_summary
+  use grain_io, only: diagnostics_file_t,write_particles_csv,write_contacts_csv,write_summary
   use grain_checkpoint, only: write_snapshot
   use grain_vibration, only: box_motion,vibration_end
   use grain_levelset, only: levelset_shape_t,levelset_settings_t,patches_t,is_levelset_file,read_levelset, &
@@ -38,13 +38,13 @@ contains
     real(dp) :: r(3,3),u1,u2,u3,kinetic,translation,rotation,overlap,residual,weight,scale,bound
     ! Box-frame vibration as for spheres: coordinates follow the floor and every body
     ! feels -m*a_box at its centre of mass (no torque in a non-rotating frame).
-    real(dp) :: gravity_now(3),box_x(3),box_v(3),box_a(3),time
+    real(dp) :: gravity_now(3),box_x(3),box_v(3),box_a(3),ready_time
     ! Active contact model: adhesion stays off until settle_then_adhere switches it on.
     type(contact_model_t) :: model
-    real(dp) :: kinetic_limit,force_limit
-    integer :: n,oldn,i,a,k,j,unit,stat,quiet,axis,h,ns,ntotal
-    integer(i64) :: step,completed
-    logical :: changed,generated,converged
+    type(diagnostics_file_t) :: diagnostics
+    integer :: n,i,a,k,j,axis,h,ns,ntotal
+    integer(i64) :: completed
+    logical :: generated
     character(len=:), allocatable :: status
     type(levelset_shape_t), allocatable :: lshapes(:)
     type(levelset_settings_t) :: lset
@@ -158,123 +158,11 @@ contains
     gravity_now=cfg%domain%gravity-box_a
     call forces(0.0_dp)
     if (allocated(error)) return
-    unit=0
-    if (len(cfg%diagnostics_file)>0) then
-      open(newunit=unit,file=cfg%diagnostics_file,status='replace',iostat=stat)
-      if (stat /= 0) then
-        error='Cannot open clump diagnostics.'
-        return
-      end if
-      write(unit,'(a)') 'step,time_s,n,kinetic_energy_j,max_overlap_ratio,force_ratio,'// &
-        'translational_kinetic_energy_j,rotational_kinetic_energy_j,'// &
-        'box_x_m,box_y_m,box_z_m,box_vx_m_s,box_vy_m_s,box_vz_m_s,box_ax_m_s2,box_ay_m_s2,box_az_m_s2,'// &
-        'adhesion_active'
-    end if
-    completed=0
-    quiet=0
-    converged=.false.
-    if (cfg%snapshot_interval>0) then
-      call write_snapshot(cfg%snapshot_prefix,0_i64,cfg%dt,bodies,error)
-      if (allocated(error)) return
-    end if
-    do step=1,int(cfg%steps,i64)
-      oldn=n
-      time=real(step,dp)*cfg%dt
-      call box_motion(cfg%vibration,time,box_x,box_v,box_a)
-      gravity_now=cfg%domain%gravity-box_a
-      if (generated) then
-        ! Source placement sees the contact-envelope bound, not equivalent radius.
-        bodies%radius=bodies%radius*bound
-        call insert_rain(source,cfg%domain,cfg%radius*bound,cfg%density, &
-          (step-1)*cfg%dt,bodies,state,changed)
-        bodies%radius=bodies%radius/bound
-        n=size(bodies%id)
-        if (changed) then
-          allocate(grown(3,n),source=0.0_dp)
-          grown(:,:oldn)=momentum
-          call move_alloc(grown,momentum)
-          call setup_bodies(oldn+1)
-          call rebuild_proxies()
-          if (allocated(error)) return
-          call forces(0.0_dp)
-          if (allocated(error)) return
-          quiet=0
-        end if
-      end if
-      call kick(cfg%dt/2)
-      vhalf=bodies%velocity
-      lhalf=momentum
-      bodies%position=bodies%position+cfg%dt*bodies%velocity
-      do i=1,n
-        call rigid_drift(bodies%orientation(:,i),momentum(:,i),principal(:,i),cfg%dt)
-      end do
-      call wrap_particles(bodies,cfg%domain,error)
-      if (allocated(error)) return
-      call update_proxies()
-      if (allocated(error)) return
-      if (levelset) then
-        vh=bodies%velocity
-        wh=bodies%omega
-      else
-        vh=beads%velocity
-        wh=beads%omega
-      end if
-      ! Full-step predictor for dashpots; spring history uses midpoint velocity.
-      call kick(cfg%dt/2)
-      call forces(cfg%dt,vh,wh)
-      if (allocated(error)) return
-      bodies%velocity=vhalf
-      momentum=lhalf
-      call kick(cfg%dt/2)
-      ! Positions did not move since the call above (level-set bodies reuse its contacts).
-      call forces(0.0_dp,same_geometry=.true.)
-      if (allocated(error)) return
-      completed=step
-      if (modulo(step,int(cfg%deposition%check_interval,i64))==0) then
-        call measure()
-        if (unit /= 0) write(unit,'(i0,",",es25.16e3,",",i0,14(",",es25.16e3),",",i0)') &
-          step,step*cfg%dt,n,kinetic,overlap,residual,translation,rotation,box_x,box_v,box_a, &
-          merge(1,0,state%adhesion_active)
-        ! Even a zero-amplitude window delays rest detection, as for spheres.
-        if (time < vibration_end(cfg%vibration)) quiet=0
-        if (generated .and. n==source%count .and. step>=source%min_steps .and. &
-            time >= vibration_end(cfg%vibration)) then
-          kinetic_limit=source%kinetic_tolerance
-          force_limit=source%force_tolerance
-          if (.not. state%adhesion_active) then
-            kinetic_limit=source%pre_adhesion_kinetic_tolerance
-            force_limit=source%pre_adhesion_force_tolerance
-          end if
-          if (kinetic<=kinetic_limit .and. overlap<=source%overlap_tolerance .and. &
-              residual<=force_limit) then
-            quiet=quiet+1
-          else
-            quiet=0
-          end if
-          if (quiet>=source%quiet_checks) then
-            if (.not. state%adhesion_active) then
-              ! settle_then_adhere: switch adhesion on at rest and relax again (as for spheres).
-              state%adhesion_active=.true.
-              model=cfg%contact
-              quiet=0
-              call forces(0.0_dp)
-              if (allocated(error)) return
-              print '(a,i0)', 'Adhesion enabled after settling at step ',step
-            else
-              converged=.true.
-            end if
-          end if
-        end if
-      end if
-      if (cfg%snapshot_interval>0) then
-        if (modulo(step,int(cfg%snapshot_interval,i64))==0) then
-          call write_snapshot(cfg%snapshot_prefix,step,cfg%dt,bodies,error)
-          if (allocated(error)) return
-        end if
-      end if
-      if (converged) exit
-    end do
-    if (unit /= 0) close(unit)
+    ready_time = vibration_end(cfg%vibration)
+    call diagnostics%open(cfg%diagnostics_file, rigid=.true., error=error)
+    if (.not. allocated(error)) call evolve()
+    call diagnostics%close(error)
+    if (allocated(error)) return
     if (cfg%snapshot_interval>0) then
       call write_snapshot(cfg%snapshot_prefix,completed,cfg%dt,bodies,error)
       if (allocated(error)) return
@@ -298,7 +186,7 @@ contains
     end if
     status='completed'
     if (generated) status='max_steps'
-    if (converged) status='converged'
+    if (state%converged) status='converged'
     k=contacts%n
     if (levelset) k=patches%n
     if (len(cfg%summary_file)>0) call write_summary(cfg%summary_file,status,completed,cfg%dt,n, &
@@ -314,6 +202,93 @@ contains
       print '(a,i0,a,i0,3a)', 'Rigid clumps: ',n,' bodies, ',ns,' shapes; status=',status
     end if
   contains
+    subroutine evolve()
+      integer(i64) :: step
+      integer :: i, oldn
+      real(dp) :: time
+      logical :: changed, enable_adhesion
+
+      completed=0
+      if (cfg%snapshot_interval>0) then
+        call write_snapshot(cfg%snapshot_prefix,0_i64,cfg%dt,bodies,error)
+        if (allocated(error)) return
+      end if
+      do step=1,int(cfg%steps,i64)
+        oldn=n
+        time=real(step,dp)*cfg%dt
+        call box_motion(cfg%vibration,time,box_x,box_v,box_a)
+        gravity_now=cfg%domain%gravity-box_a
+        if (generated) then
+          ! Source placement sees the contact-envelope bound, not equivalent radius.
+          bodies%radius=bodies%radius*bound
+          call insert_rain(source,cfg%domain,cfg%radius*bound,cfg%density, &
+            (step-1)*cfg%dt,bodies,state,changed)
+          bodies%radius=bodies%radius/bound
+          n=size(bodies%id)
+          if (changed) then
+            allocate(grown(3,n),source=0.0_dp)
+            grown(:,:oldn)=momentum
+            call move_alloc(grown,momentum)
+            call setup_bodies(oldn+1)
+            call rebuild_proxies()
+            if (allocated(error)) return
+            call forces(0.0_dp)
+            if (allocated(error)) return
+            state%quiet=0
+          end if
+        end if
+        call kick(cfg%dt/2)
+        vhalf=bodies%velocity
+        lhalf=momentum
+        bodies%position=bodies%position+cfg%dt*bodies%velocity
+        do i=1,n
+          call rigid_drift(bodies%orientation(:,i),momentum(:,i),principal(:,i),cfg%dt)
+        end do
+        call wrap_particles(bodies,cfg%domain,error)
+        if (allocated(error)) return
+        call update_proxies()
+        if (allocated(error)) return
+        if (levelset) then
+          vh=bodies%velocity
+          wh=bodies%omega
+        else
+          vh=beads%velocity
+          wh=beads%omega
+        end if
+        ! Full-step predictor for dashpots; spring history uses midpoint velocity.
+        call kick(cfg%dt/2)
+        call forces(cfg%dt,vh,wh)
+        if (allocated(error)) return
+        bodies%velocity=vhalf
+        momentum=lhalf
+        call kick(cfg%dt/2)
+        ! Positions did not move since the call above (level-set bodies reuse its contacts).
+        call forces(0.0_dp,same_geometry=.true.)
+        if (allocated(error)) return
+        completed=step
+        if (modulo(step,int(cfg%deposition%check_interval,i64))==0) then
+          call measure()
+          call diagnostics%append(step, time, n, kinetic, overlap, residual, translation, rotation, &
+            box_x, box_v, box_a, state%adhesion_active, error)
+          if (allocated(error)) return
+          call check_settling(source, state, step, time, ready_time, n, kinetic, overlap, residual, enable_adhesion)
+          if (enable_adhesion) then
+            model%adhesion = cfg%contact%adhesion
+            call forces(0.0_dp)
+            if (allocated(error)) return
+            print '(a,i0)', 'Adhesion enabled after settling at step ',step
+          end if
+        end if
+        if (cfg%snapshot_interval>0) then
+          if (modulo(step,int(cfg%snapshot_interval,i64))==0) then
+            call write_snapshot(cfg%snapshot_prefix,step,cfg%dt,bodies,error)
+            if (allocated(error)) return
+          end if
+        end if
+        if (state%converged) exit
+      end do
+    end subroutine evolve
+
     subroutine setup_bodies(first)
       integer, intent(in) :: first
       integer :: b,h
@@ -335,7 +310,7 @@ contains
       end do
     end subroutine
     subroutine rebuild_proxies()
-      integer :: map_unit
+      integer :: map_unit, stat
       if (levelset) then
         open(newunit=map_unit,file=cfg%particles_file//'.shapes.csv',status='replace',iostat=stat)
         if (stat/=0) then

@@ -70,32 +70,46 @@ contains
     type(domain_t), intent(in) :: domain
     integer, intent(in) :: particle
     integer, intent(out) :: neighbors(27), n
-    integer :: dx, dy, dz, index(3), axis, cell
-    logical :: valid
+    integer :: adjacent(3,3), counts(3), axis, x, y, z, row
 
+    ! Deduplicate on each axis before forming the stencil. Taking the first
+    ! occurrence on each axis keeps the cell traversal order at periodic seams.
+    do axis = 1, 3
+      call axis_neighbors(cells%index(axis, particle), cells%count(axis), domain%periodic(axis), &
+        adjacent(:, axis), counts(axis))
+    end do
     n = 0
-    do dz = -1, 1
-      do dy = -1, 1
-        do dx = -1, 1
-          index = cells%index(:, particle) + [dx, dy, dz]
-          valid = .true.
-          do axis = 1, 3
-            if (domain%periodic(axis)) then
-              index(axis) = 1 + modulo(index(axis)-1, cells%count(axis))
-            else if (index(axis) < 1 .or. index(axis) > cells%count(axis)) then
-              valid = .false.
-            end if
-          end do
-          if (.not. valid) cycle
-          cell = flatten(index, cells%count)
-          ! Counts of one or two make different stencil offsets alias.
-          if (any(neighbors(:n) == cell)) cycle
+    do z = 1, counts(3)
+      do y = 1, counts(2)
+        row = cells%count(1)*(adjacent(y,2)-1 + cells%count(2)*(adjacent(z,3)-1))
+        do x = 1, counts(1)
           n = n + 1
-          neighbors(n) = cell
+          neighbors(n) = row + adjacent(x,1)
         end do
       end do
     end do
   end subroutine neighbor_cells
+
+  pure subroutine axis_neighbors(index, count, periodic, adjacent, n)
+    integer, intent(in) :: index, count
+    logical, intent(in) :: periodic
+    integer, intent(out) :: adjacent(3), n
+    integer :: j, first
+
+    first = index-1
+    if (periodic) then
+      if (first == 0) first = count
+      n = min(3, count)
+    else
+      first = max(1, first)
+      n = min(count, index+1)-first+1
+    end if
+    do j = 1, n
+      adjacent(j) = first
+      first = first+1
+      if (first > count) first = 1
+    end do
+  end subroutine axis_neighbors
 
   pure function flatten(index, count) result(cell)
     integer, intent(in) :: index(3), count(3)

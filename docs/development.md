@@ -6,7 +6,7 @@ GRAIN のコードを変更する人向けの説明です。設計の背景は [
 
 | パス | 内容 |
 |---|---|
-| `app/grain.f90` | 実行ファイル `grain-sim` の入口。時間ループ、停止判定、出力 |
+| `app/grain.f90` | `grain-sim` の引数処理、MPI の初期化と終了、実行するソルバーの選択 |
 | `src/` | Fortran のモジュール（下表） |
 | `python/grain_dem/` | Python の CLI、読み込み、解析、BEACH 出力、runops adapter、入力の雛形、エージェント用の skill |
 | `python/pem3d/` | 旧名の import の互換層 |
@@ -22,16 +22,19 @@ GRAIN のコードを変更する人向けの説明です。設計の背景は [
 |---|---|
 | `grain_kinds`, `grain_vectors` | 実数の種別、ベクトルの補助 |
 | `grain_config` | TOML の読み込みと検査 |
+| `grain_sphere_simulator`, `grain_clump_simulator` | 球 DEM と剛体の初期化、時間ループ、出力の制御 |
 | `grain_particles` | 粒子の状態量（allocatable な配列） |
 | `grain_domain`, `grain_walls` | 周期箱、最小像、wrap、床 |
-| `grain_cells`, `grain_contacts` | セル法、接点一覧（CSR）と履歴のキー |
-| `grain_contact_force` | 法線・接線・転がりの接触力（MIT、移植元あり） |
+| `grain_cells`, `grain_contacts` | セル法による接触探索と履歴の引き継ぎ |
+| `grain_contact_types`, `grain_clump_contacts` | 接点と接点一覧（CSR）の型、クランプ内の付着力配分 |
+| `grain_contact_law`, `grain_contact_force` | 接触力の計算式、接点ごとの評価と力・トルクの集計（MIT） |
+| `grain_parallel`, `grain_mpi`, `grain_contact_exchange` | スレッド数、MPI 通信、ランク間の接触履歴の交換 |
 | `grain_microslip`, `grain_adhesion` | MDR の弾性床、JKR |
 | `grain_integrator`, `grain_orientation`, `grain_vibration` | 時間積分、姿勢の更新、箱の運動 |
 | `grain_deposition` | 粒子の生成、乱数、静止判定 |
 | `grain_tribocharging`, `tribocharging` | 接触帯電の接点処理と乱数、電荷移動の核（tribocharging-fortran の写し。直すときは元を直して写す） |
 | `grain_electrostatics` | 打ち切り距離内のクーロン力と接点の局所電場 |
-| `grain_io`, `grain_checkpoint` | CSV・JSON・snapshot の出力、checkpoint |
+| `grain_io`, `grain_checkpoint` | 診断と結果の書き出し、snapshot、checkpoint と再開 |
 
 `src/grain_config.f90` の入力キーと検査を変えたら、[入力ファイル](reference/input.md) も同時に直します。
 
@@ -95,7 +98,8 @@ tssrun -p <queue> -t 0:15:00 --rsc p=1:t=2:c=2 bash -lc '
 Intel の profile（`laurel` など）は `make test INSTALL_PROFILE=laurel` のように Makefile 経由で使うと、
 `PrgEnvIntel` の読み込みまで行います。
 
-GRAIN は直列計算です。複数の seed は別プロセスとして並べて実行します。
+OpenMP だけを使う場合は `--rsc p=1:t=4:c=4` と `OMP_NUM_THREADS=4` のように指定します。
+複数ランクを割り当てる場合は [MPI ビルド](guide/mpi.md)を使います。複数の seed は別の run として投入できます。
 
 ## 文書
 
@@ -125,4 +129,4 @@ GRAIN は直列計算です。複数の seed は別プロセスとして並べ�
 ## ライセンス
 
 GRAIN 独自のコードは MPL-2.0 です。各ファイルの先頭に `SPDX-License-Identifier: MPL-2.0` を書きます。
-`src/grain_contact_force.f90` は移植元の MIT と著作権表示を保っています。経緯は [NOTICE](../NOTICE) にあります。
+`src/grain_contact_law.f90` と `src/grain_contact_force.f90` は移植元の MIT と著作権表示を保っています。経緯は [NOTICE](../NOTICE) にあります。

@@ -41,14 +41,14 @@ def main():
         assert "grain_dem/data/regolith/LICENSE.txt" in archive.namelist()
         package_metadata = archive.read(next(name for name in archive.namelist()
                                             if name.endswith(".dist-info/METADATA"))).decode()
-        assert "License-Expression: MPL-2.0 AND MIT AND LicenseRef-NIST-Data" in package_metadata
+        assert "License-Expression: MPL-2.0 AND MIT AND Apache-2.0 AND LicenseRef-NIST-Data" in package_metadata
 
     with tempfile.TemporaryDirectory(prefix="grain-package-check-") as directory:
         temporary = Path(directory)
         with tarfile.open(sdist) as archive:
             archive.extractall(temporary / "source", filter="data")
         source, = (temporary / "source").iterdir()
-        for name in ("build.sh", "Makefile", "setup.py", "env/laurel.env", "src/grain_kinds.f90"):
+        for name in ("build.sh", "Makefile", "setup.py", "env/laurel.env", "src/grain_kinds.f90", "src/grain_mpi.F90"):
             assert (source / name).is_file(), name
         # The sdist snapshot includes the working changes, unlike a clone of HEAD.
         run("git", "init", source)

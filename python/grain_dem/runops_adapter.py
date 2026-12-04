@@ -84,7 +84,7 @@ def _freeze_restart(source: Path, run_dir: Path) -> list[str]:
 
 
 class Adapter:
-    """Serial DEM runs, convergence, progress and self-contained continuation."""
+    """DEM runs, convergence, progress and self-contained continuation."""
 
     name = "grain"
 
@@ -151,10 +151,10 @@ class Adapter:
         return [*OUTPUTS.values(), "checkpoint.bin", "*.out", "*.err", "stdout.*", "stderr.*"]
 
     def job_prelude(self, run_dir: Path) -> list[str]:
-        # Multiple srun tasks would otherwise overwrite the same output files.
+        # Preserve the guard for older executables, which cannot detect MPI launches.
         return [
-            'if [ "${SLURM_NTASKS:-1}" -ne 1 ]; then',
-            '    echo "GRAIN is serial: use one process per run; parallelize independent runs." >&2',
+            'if [ "${SLURM_NTASKS:-1}" -ne 1 ] && [ "${GRAIN_MPI_RUN:-0}" != 1 ]; then',
+            '    echo "GRAIN requires one process unless an MPI build is selected with GRAIN_MPI_RUN=1." >&2',
             "    exit 2",
             "fi",
             "mkdir -p work/snapshots",

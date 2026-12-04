@@ -52,12 +52,12 @@ GRAIN が採用するモデルとアルゴリズムをまとめた、日本語�
 | 章 | 主な実装・文書 |
 | --- | --- |
 | 2 状態量・接触の幾何 | `src/grain_particles.f90`、`src/grain_domain.f90`、`src/grain_walls.f90`、`src/grain_contacts.f90`、`docs/reference/models.md` |
-| 3 法線接触・付着 | `src/grain_contact_force.f90`（`contact_coefficients`、`evaluate_contact`）、`src/grain_adhesion.f90`、`docs/reference/models.md` |
-| 4 接線接触 | `src/grain_contact_force.f90`、`src/grain_vectors.f90`、`src/grain_microslip.f90`、`docs/reference/models.md` |
-| 5 転がり抵抗 | `src/grain_contact_force.f90`（`evaluate_contact` の後半）、`docs/reference/models.md` |
+| 3 法線接触・付着 | `src/grain_contact_law.f90`（`contact_coefficients`、`evaluate_contact`）、`src/grain_adhesion.f90`、`docs/reference/models.md` |
+| 4 接線接触 | `src/grain_contact_law.f90`、`src/grain_vectors.f90`、`src/grain_microslip.f90`、`docs/reference/models.md` |
+| 5 転がり抵抗 | `src/grain_contact_law.f90`（`evaluate_contact` の後半）、`docs/reference/models.md` |
 | 6 接点の探索・履歴 | `src/grain_cells.f90`、`src/grain_contacts.f90`、`src/grain_domain.f90`（`minimum_image`、`wrap_particles`） |
 | 7 時間積分・姿勢・振動 | `src/grain_integrator.f90`、`src/grain_orientation.f90`、`src/grain_vibration.f90`、`docs/reference/models.md`、`docs/guide/vibration.md` |
-| 8 堆積・静止判定・再開 | `src/grain_deposition.f90`、`app/grain.f90`、`src/grain_checkpoint.f90`、`python/grain_dem/analysis.py`、`docs/guide/packing.md`、`docs/guide/radius-distributions.md` |
+| 8 堆積・静止判定・再開 | `src/grain_deposition.f90`、`src/grain_sphere_simulator.f90`、`src/grain_checkpoint.f90`、`python/grain_dem/analysis.py`、`docs/guide/packing.md`、`docs/guide/radius-distributions.md` |
 | 9 BEACH への受け渡し | `python/grain_dem/export.py`、`python/grain_dem/analysis.py`（`overlap_metrics`、`vertical_exposure`）、`docs/guide/beach-export.md` |
 | 10 検証 | `docs/validation.md`、`docs/records/`、`validation/stage4/` |
 | 11 適用限界 | `docs/design.md`、`docs/reference/models.md` の「実装していないもの」「移植元との違い」、`NOTICE` |

@@ -3,7 +3,7 @@ module grain_config
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use grain_kinds, only: dp, i64
   use grain_domain, only: domain_t
-  use grain_contact_force, only: contact_model_t
+  use grain_contact_law, only: contact_model_t
   use grain_adhesion, only: jkr_gap
   use grain_deposition, only: deposition_t
   use grain_vectors, only: norm

@@ -39,6 +39,7 @@ contains
 
   subroutine random_stream()
     real(dp) :: u(4), v(4), total
+    real(dp) :: first(1)
     integer(i64) :: step, image(3)
     image = 0
     total = 0
@@ -51,8 +52,12 @@ contains
     call event_uniforms(7, 3, 9, image, 11_i64, 1, u)
     call event_uniforms(7, 3, 9, image, 11_i64, 1, v)
     call check(all(abs(u-v) <= 0), 'same event gives the same draws')
+    call event_uniforms(7, 3, 9, image, 11_i64, 1, first)
+    call close_to(first(1), u(1), 0.0_dp, 'short PCG draw is the prefix of the same event stream')
     call event_uniforms(7, 3, 9, image, 12_i64, 1, v)
     call check(all(abs(u-v) > 0), 'next step gives new draws')
+    call event_uniforms(7, 3, 9, image, 11_i64+2_i64**32, 1, v)
+    call check(all(abs(u-v) > 0), 'high bits of the step change the stream')
     call event_uniforms(8, 3, 9, image, 11_i64, 1, v)
     call check(all(abs(u-v) > 0), 'seed changes the draws')
     call event_uniforms(7, 9, 3, image, 11_i64, 1, v)
@@ -358,6 +363,15 @@ contains
     call no_error(error)
     call tribocharge_step(t, 6_i64, loaded, loaded_contacts, d, error)
     call check(all(abs(loaded%charge-p%charge) <= 0), 'restart does not exchange the same area twice')
+    ! On the next loading increment both runs must draw the same PCG variates.
+    contacts%item(1)%area = contacts%item(1)%area+100*t%patch_length**2
+    loaded_contacts%item(1)%area = contacts%item(1)%area
+    call tribocharge_step(t, 7_i64, p, contacts, d, error)
+    call no_error(error)
+    call tribocharge_step(t, 7_i64, loaded, loaded_contacts, d, error)
+    call no_error(error)
+    call check(all(abs(loaded%charge-p%charge) <= 0) .and. all(abs(loaded%donors-p%donors) <= 0) .and. &
+      all(abs(loaded%acceptors-p%acceptors) <= 0), 'restart gives identical stochastic transfer for new area')
     call read_checkpoint(path, 'signature', 2, step, loaded, loaded_contacts, loaded_state, error)
     call check(allocated(error), 'charged checkpoint is rejected without [tribocharging]')
     deallocate(p%charge, p%donors, p%acceptors)
@@ -448,6 +462,21 @@ contains
     call tribocharge_step(t, 4_i64, p, contacts, d, error)
     call no_error(error)
     call close_to(p%charge(1), before, 0.0_dp, 'the pair field ignores neighbours')
+
+    ! A neutral pair crosses the breakdown threshold during a multi-batch
+    ! one-way exchange. Discharge must see the field after the last transfer.
+    p%charge = 0.0_dp
+    p%donors(2) = 0.0_dp
+    contacts%item(1)%area_charged = 0.0_dp
+    t%field = 'local'
+    t%transfer_probability = 0.1_dp
+    t%repelling_field = 1e6_dp
+    t%breakdown_field = 1e4_dp
+    call tribocharge_step(t, 5_i64, p, contacts, d, error)
+    call no_error(error)
+    expected = 0.5_dp*t%breakdown_field*r1**2/k
+    call close_to(p%charge(1), expected, 1e-26_dp, 'breakdown uses the field after the final transfer')
+    call close_to(p%charge(2), -expected, 1e-26_dp, 'breakdown conserves the pair charge')
   end subroutine electrostatics
 
   subroutine configuration()

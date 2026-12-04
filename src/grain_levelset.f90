@@ -25,8 +25,8 @@ module grain_levelset
   use grain_particles, only: particles_t
   use grain_domain, only: domain_t, minimum_image
   use grain_walls, only: plane_distance
-  use grain_contacts, only: contact_t
-  use grain_contact_force, only: contact_model_t, evaluate_contact
+  use grain_contact_types, only: contact_t
+  use grain_contact_law, only: contact_model_t, evaluate_contact
   use grain_rigid, only: rotation_matrix
   implicit none
   private

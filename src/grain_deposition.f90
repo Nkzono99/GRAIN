@@ -3,11 +3,12 @@ module grain_deposition
   use grain_kinds, only: dp, i64, pi
   use grain_particles, only: particles_t, initialize_particles, set_radii, append_particle
   use grain_domain, only: domain_t
-  use grain_contacts, only: contacts_t
+  use grain_contact_types, only: contacts_t
   use grain_vectors, only: norm
   implicit none
   private
   public :: deposition_t, deposition_state_t, initialize_deposition, insert_rain, measure_state, uniform
+  public :: check_settling
 
   type :: deposition_t
     character(len=24) :: mode = 'explicit', distribution = 'fixed'
@@ -29,6 +30,46 @@ module grain_deposition
     logical :: adhesion_active = .true., converged = .false.
   end type
 contains
+  ! Both sphere and rigid-body runners use the same adhesion and rest criteria.
+  ! The caller supplies the kinetic energy appropriate to the configured scope.
+  subroutine check_settling(settings, state, step, time, ready_time, n, kinetic, overlap, force_ratio, enable_adhesion)
+    type(deposition_t), intent(in) :: settings
+    type(deposition_state_t), intent(inout) :: state
+    integer(i64), intent(in) :: step
+    real(dp), intent(in) :: time, ready_time, kinetic, overlap, force_ratio
+    integer, intent(in) :: n
+    logical, intent(out) :: enable_adhesion
+    real(dp) :: kinetic_limit, force_limit
+
+    enable_adhesion = .false.
+    if (time < ready_time) then
+      state%quiet = 0
+      return
+    end if
+    if (settings%mode == 'explicit' .or. n /= settings%count .or. step < settings%min_steps) return
+
+    kinetic_limit = settings%kinetic_tolerance
+    force_limit = settings%force_tolerance
+    if (.not. state%adhesion_active) then
+      kinetic_limit = settings%pre_adhesion_kinetic_tolerance
+      force_limit = settings%pre_adhesion_force_tolerance
+    end if
+    if (kinetic <= kinetic_limit .and. overlap <= settings%overlap_tolerance .and. force_ratio <= force_limit) then
+      state%quiet = state%quiet+1
+    else
+      state%quiet = 0
+    end if
+    if (state%quiet < settings%quiet_checks) return
+
+    if (state%adhesion_active) then
+      state%converged = .true.
+    else
+      state%adhesion_active = .true.
+      state%quiet = 0
+      enable_adhesion = .true.
+    end if
+  end subroutine check_settling
+
   ! Park-Miller with int64 multiplication (no signed overflow); independent
   ! of compiler random_number implementation. State range: 1 .. 2147483646.
   real(dp) function uniform(state) result(u)
