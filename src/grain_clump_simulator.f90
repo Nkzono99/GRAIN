@@ -1,6 +1,8 @@
 ! SPDX-License-Identifier: MPL-2.0
 ! Experimental rigid clumps: contact proxies reuse the sphere contact law;
 ! original mesh volume and principal inertia define each rigid body.
+! Level-set bodies (GRAINLS1 shape files) share the integrator, deposition and
+! vibration; their contacts are patches found on the surface (grain_levelset).
 module grain_clump_simulator
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use grain_kinds, only: dp,i64,pi
@@ -15,6 +17,8 @@ module grain_clump_simulator
   use grain_io, only: write_particles_csv,write_contacts_csv,write_summary
   use grain_checkpoint, only: write_snapshot
   use grain_vibration, only: box_motion,vibration_end
+  use grain_levelset, only: levelset_shape_t,levelset_settings_t,patches_t,is_levelset_file,read_levelset, &
+    levelset_forces,write_patches_csv
   implicit none
   private
   public :: run_clumps
@@ -42,6 +46,11 @@ contains
     integer(i64) :: step,completed
     logical :: changed,generated,converged
     character(len=:), allocatable :: status
+    type(levelset_shape_t), allocatable :: lshapes(:)
+    type(levelset_settings_t) :: lset
+    type(patches_t) :: patches
+    logical :: levelset
+    character(len=:), allocatable :: path
 
     ! Explicitly reject capabilities that would otherwise silently retain sphere
     ! assumptions. Checkpoints require a new rigid-body format before support.
@@ -67,15 +76,40 @@ contains
       return
     end if
     ns=max(1,size(cfg%shape_files))
-    allocate(shapes(ns))
+    allocate(shapes(ns),lshapes(ns))
     do h=1,ns
       if (size(cfg%shape_files)>0) then
-        call read_clump(trim(cfg%shape_files(h)),shapes(h),error)
+        path=trim(cfg%shape_files(h))
       else
-        call read_clump(cfg%shape_file,shapes(h),error)
+        path=cfg%shape_file
+      end if
+      if (h==1) levelset=is_levelset_file(path)
+      if (is_levelset_file(path) .neqv. levelset) then
+        error='Do not mix level-set (GRAINLS1) and clump (GRAINCLUMP1) shapes in one run.'
+        return
+      end if
+      if (levelset) then
+        ! The integrator and deposition read volume, inertia and bound from the clump record.
+        call read_levelset(path,lshapes(h),error)
+        if (allocated(error)) return
+        shapes(h)%volume=lshapes(h)%volume
+        shapes(h)%inertia=lshapes(h)%inertia
+        shapes(h)%bound=lshapes(h)%bound
+      else
+        call read_clump(path,shapes(h),error)
       end if
       if (allocated(error)) return
     end do
+    if (levelset .and. cfg%contact%adhesion%clump_merge_given) then
+      error='adhesion.clump_merge_ratio applies to sphere-proxy clumps; level-set patches use levelset.patch_ratio.'
+      return
+    end if
+    if (.not. levelset .and. cfg%levelset_given) then
+      error='[levelset] requires level-set (GRAINLS1) shape files.'
+      return
+    end if
+    lset=levelset_settings_t(cfg%levelset_patch_ratio,cfg%levelset_contact_radius_ratio,cfg%levelset_search_margin, &
+      cfg%levelset_list_skin)
     bound=maxval(shapes%bound)
     ntotal=size(cfg%radii)
     if (cfg%deposition%mode/='explicit') ntotal=cfg%deposition%count
@@ -178,8 +212,13 @@ contains
       if (allocated(error)) return
       call update_proxies()
       if (allocated(error)) return
-      vh=beads%velocity
-      wh=beads%omega
+      if (levelset) then
+        vh=bodies%velocity
+        wh=bodies%omega
+      else
+        vh=beads%velocity
+        wh=beads%omega
+      end if
       ! Full-step predictor for dashpots; spring history uses midpoint velocity.
       call kick(cfg%dt/2)
       call forces(cfg%dt,vh,wh)
@@ -187,7 +226,8 @@ contains
       bodies%velocity=vhalf
       momentum=lhalf
       call kick(cfg%dt/2)
-      call forces(0.0_dp)
+      ! Positions did not move since the call above (level-set bodies reuse its contacts).
+      call forces(0.0_dp,same_geometry=.true.)
       if (allocated(error)) return
       completed=step
       if (modulo(step,int(cfg%deposition%check_interval,i64))==0) then
@@ -246,17 +286,33 @@ contains
     end if
     call write_particles_csv(cfg%particles_file,bodies,error)
     if (allocated(error)) return
-    ! Variable member counts: the adjacent shapes CSV maps body IDs to bead ranges.
-    call write_particles_csv(cfg%particles_file//'.beads.csv',beads,error)
-    if (allocated(error)) return
-    if (len(cfg%contacts_file)>0) call write_contacts_csv(cfg%contacts_file,contacts,error)
-    if (allocated(error)) return
+    if (levelset) then
+      if (len(cfg%contacts_file)>0) call write_patches_csv(cfg%contacts_file,bodies,patches,error)
+      if (allocated(error)) return
+    else
+      ! Variable member counts: the adjacent shapes CSV maps body IDs to bead ranges.
+      call write_particles_csv(cfg%particles_file//'.beads.csv',beads,error)
+      if (allocated(error)) return
+      if (len(cfg%contacts_file)>0) call write_contacts_csv(cfg%contacts_file,contacts,error)
+      if (allocated(error)) return
+    end if
     status='completed'
     if (generated) status='max_steps'
     if (converged) status='converged'
+    k=contacts%n
+    if (levelset) k=patches%n
     if (len(cfg%summary_file)>0) call write_summary(cfg%summary_file,status,completed,cfg%dt,n, &
-      contacts%n,kinetic,overlap,residual,error,translation,rotation,'total')
-    print '(a,i0,a,i0,3a)', 'Rigid clumps: ',n,' bodies, ',ns,' shapes; status=',status
+      k,kinetic,overlap,residual,error,translation,rotation,'total')
+    if (levelset) then
+      print '(a,i0,a,i0,3a)', 'Level-set bodies: ',n,' bodies, ',ns,' shapes; status=',status
+      if (lset%list_skin>0) print '(a,i0,a,i0)', 'Level-set node lists: built ',patches%lists_built, &
+        ', kept ',patches%lists_kept
+      print '(a,i0,a,es10.3)', 'Level-set contacts found late (force from an offset): ',patches%late, &
+        ', largest offset / radius ',patches%max_offset
+      print '(a,i0)', 'Level-set contact searches dropped for leaving a distance grid: ',patches%off_grid
+    else
+      print '(a,i0,a,i0,3a)', 'Rigid clumps: ',n,' bodies, ',ns,' shapes; status=',status
+    end if
   contains
     subroutine setup_bodies(first)
       integer, intent(in) :: first
@@ -280,6 +336,19 @@ contains
     end subroutine
     subroutine rebuild_proxies()
       integer :: map_unit
+      if (levelset) then
+        open(newunit=map_unit,file=cfg%particles_file//'.shapes.csv',status='replace',iostat=stat)
+        if (stat/=0) then
+          error='Cannot write body shape map.'
+          return
+        end if
+        write(map_unit,'(a)') 'id,shape_id'
+        do i=1,n
+          write(map_unit,'(i0,",",i0)') i,shape_id(i)
+        end do
+        close(map_unit)
+        return
+      end if
       if (allocated(x)) deallocate(x,v,w,offset)
       if (allocated(first_bead)) deallocate(first_bead)
       allocate(first_bead(n+1))
@@ -321,6 +390,12 @@ contains
       integer :: b,c,shift(3)
       integer(i64) :: key(3)
       real(dp) :: separation(3),cutoff
+      if (levelset) then
+        do i=1,n
+          bodies%omega(:,i)=rigid_omega(bodies%orientation(:,i),momentum(:,i),principal(:,i))
+        end do
+        return
+      end if
       ! Exact broad phase: disjoint body bounds cannot have member contacts.
       ! This avoids repeating periodic-image arithmetic for every distant bead pair.
       beads%owner_neighbors=.false.
@@ -347,11 +422,21 @@ contains
       end do
       call wrap_particles(beads,cfg%domain,error)
     end subroutine
-    subroutine forces(dt,history_v,history_w)
+    subroutine forces(dt,history_v,history_w,same_geometry)
       real(dp), intent(in) :: dt
       real(dp), optional, intent(in) :: history_v(:,:),history_w(:,:)
+      logical, optional, intent(in) :: same_geometry
       call update_proxies()
       if (allocated(error)) return
+      if (levelset) then
+        call levelset_forces(bodies,lshapes,shape_id,cfg%domain,model,lset,patches,dt,error,history_v,history_w, &
+          same_geometry)
+        if (allocated(error)) return
+        do i=1,n
+          bodies%force(:,i)=bodies%force(:,i)+bodies%mass(i)*gravity_now
+        end do
+        return
+      end if
       contact_domain=cfg%domain
       contact_domain%gravity=0
       call update_forces(beads,contact_domain,model,contacts,dt,error,history_v,history_w)
@@ -384,6 +469,10 @@ contains
           norm2(bodies%torque(:,i))/(weight*bodies%radius(i)))
       end do
       kinetic=translation+rotation
+      if (levelset) then
+        overlap=patches%max_overlap
+        return
+      end if
       do k=1,contacts%n
         i=contacts%item(k)%i; j=contacts%item(k)%j
         scale=beads%radius(i)

@@ -12,3 +12,6 @@ __pycache__/
 /examples/summary.json
 /examples/checkpoint.bin*
 /examples/snapshot-*.bin
+
+# gfortran preprocessor output written by editor linters
+*.i90

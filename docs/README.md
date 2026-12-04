@@ -10,6 +10,7 @@
 | [堆積配置を作る](guide/packing.md) | 生成手順と接触モデルの選び方、時間刻み、静止判定、再開 |
 | [半径分布](guide/radius-distributions.md) | 6 種類の分布、上下限の扱い、測定ヒストグラム |
 | [非球形剛体](guide/rigid-clumps.md) | Apollo CT形状のOBJ変換、球集合による接触と回転、降下アニメーション |
+| [実測形状のまま接触させる](guide/levelset-bodies.md) | CT 表面の距離場による接触（level-set 剛体）、形状ファイルの作成、検査と制限 |
 | [レゴリスモデル集](guide/regolith-library.md) | 同梱24形状の取り出し、STL再変換、座標系とデータ利用条件 |
 | [箱・床の振動](guide/vibration.md) | 振動の設定、無振動の対照、座標系 |
 | [接触帯電](guide/tribocharging.md) | donor–acceptor モデルの設定、粒径による極性、出力、制限 |
