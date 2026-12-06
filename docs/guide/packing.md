@@ -156,6 +156,21 @@ checkpoint には接触履歴、乱数、投入時刻、付着の段階、連続
 規則の詳細は [出力ファイル](../reference/output.md#checkpoint) を参照してください。
 runops では `runo new --from RUN --continue` で同じことをします（[runops で運用する](runops.md)）。
 
+ノードの障害による requeue やジョブの再投入では、同じ入力が同じ出力先でもう一度実行されます。
+`resume = "auto"` を指定しておくと、そのときに自分の checkpoint（`file`）から続けます。
+
+```toml
+[checkpoint]
+file = "checkpoint.bin"
+interval = 100000
+resume = "auto"            # file があればそこから続ける
+```
+
+`file` がまだなければ通常どおり始めます（`restart` があればそこから）。
+診断 CSV は checkpoint の step までの行を残して追記するので、出力は止まらずに計算した場合と同じになります。
+`file` が壊れている・入力と合わない場合は、上書きせずにエラーで止まります。
+各出力の扱いは [同じ出力先での自動再開](../reference/output.md#同じ出力先での自動再開) にあります。
+
 ## 箱を揺らす
 
 沈降の途中に箱と床を振動させ、無振動の対照と比べる手順は [箱・床の振動](vibration.md) にあります。
