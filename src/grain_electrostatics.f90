@@ -80,29 +80,32 @@ contains
     end if
   contains
     subroutine evaluate_parallel()
+      integer, parameter :: tiles_per_worker = 8
       type(coulomb_pair_t), allocatable :: pairs(:,:)
-      integer :: last(0:workers), counts(workers), capacity, block, pair
+      integer, allocatable :: last(:), counts(:)
+      integer :: tiles, capacity, tile, pair
 
-      capacity = int(min(int(pair_budget/workers, i64), int(pairs_per_particle, i64)*((n-1)/workers+1)))
-      allocate(pairs(capacity, workers))
-      do block = 0, workers
-        last(block) = int(int(n, i64)*block/workers)
+      tiles = min(n, tiles_per_worker*workers, pair_budget)
+      capacity = int(min(int(pair_budget/tiles, i64), int(pairs_per_particle, i64)*((n-1)/tiles+1)))
+      allocate(pairs(capacity, tiles), last(0:tiles), counts(tiles))
+      do tile = 0, tiles
+        last(tile) = int(int(n, i64)*tile/tiles)
       end do
-      !$omp parallel do default(none) num_threads(workers) schedule(static) &
-      !$omp& shared(workers, last, pairs, counts, particles, domain, cells, cutoff_squared)
-      do block = 1, workers
-        call evaluate_rows(last(block-1)+1, last(block), counts(block), pairs(:, block))
+      !$omp parallel do default(none) num_threads(workers) schedule(dynamic, 1) &
+      !$omp& shared(tiles, last, pairs, counts, particles, domain, cells, cutoff_squared)
+      do tile = 1, tiles
+        call evaluate_rows(last(tile-1)+1, last(tile), counts(tile), pairs(:, tile))
       end do
       !$omp end parallel do
 
       ! Replay in the serial traversal order so both bodies see identical sums.
-      ! An overfull block has written no forces and can be evaluated directly.
-      do block = 1, workers
-        if (counts(block) > capacity) then
-          call evaluate_rows(last(block-1)+1, last(block), counts(block))
+      ! An overfull tile has written no forces and can be evaluated directly.
+      do tile = 1, tiles
+        if (counts(tile) > capacity) then
+          call evaluate_rows(last(tile-1)+1, last(tile), counts(tile))
         else
-          do pair = 1, counts(block)
-            associate (entry => pairs(pair, block))
+          do pair = 1, counts(tile)
+            associate (entry => pairs(pair, tile))
               call apply_force(entry%i, entry%j, entry%force)
             end associate
           end do
@@ -166,12 +169,15 @@ contains
     type(cells_t), intent(in) :: cells
     integer, intent(in) :: i, j
     real(dp), intent(in) :: normal(3), arm_i, cutoff
-    real(dp) :: field, point(3), d(3), r2
+    real(dp) :: field, point(3), d(3), r2, cutoff_squared, safe_limit(3)
     integer :: c, m, nneighbors, neighbors(27), axis
 
     field = -particles%charge(i)/particles%radius(i)**2
     if (j > 0) field = field + particles%charge(j)/particles%radius(j)**2
     point = particles%position(:, i) - arm_i*normal
+    cutoff_squared = cutoff**2
+    ! |d| <= L/4 implies |d/L| <= 0.25 < 0.5, so anint(d/L) == 0 and wrapping is a no-op.
+    safe_limit = 0.25_dp*domain%lengths
     call neighbor_cells(cells, domain, i, neighbors, nneighbors)
     do c = 1, nneighbors
       m = cells%head(neighbors(c))
@@ -179,10 +185,13 @@ contains
         if (m /= i .and. m /= j .and. particles%charge(m) /= 0.0_dp) then
           d = point - particles%position(:, m)
           do axis = 1, 3
-            if (domain%periodic(axis)) d(axis) = d(axis) - domain%lengths(axis)*anint(d(axis)/domain%lengths(axis))
+            if (domain%periodic(axis)) then
+              if (abs(d(axis)) > safe_limit(axis)) &
+                d(axis) = d(axis) - domain%lengths(axis)*anint(d(axis)/domain%lengths(axis))
+            end if
           end do
           r2 = dot_product(d, d)
-          if (r2 > 0.0_dp .and. r2 <= cutoff**2) &
+          if (r2 > 0.0_dp .and. r2 <= cutoff_squared) &
             field = field + particles%charge(m)*dot_product(d, normal)/(r2*sqrt(r2))
         end if
         m = cells%next(m)

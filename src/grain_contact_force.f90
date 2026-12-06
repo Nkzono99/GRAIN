@@ -58,7 +58,8 @@ contains
       wall_young = 1/((1-model%poisson**2)/model%young + (1-model%wall_poisson**2)/model%wall_young)
       work = 0
       if (model%adhesion%model == 'jkr') work = model%adhesion%work
-      call rebuild_contacts(particles, domain, contacts, error, work, young, wall_young)
+      call rebuild_contacts(particles, domain, contacts, error, work, young, wall_young, &
+        reuse_mdr_history=model%tangential == 'mdr')
       if (allocated(error)) return
       if (allocated(particles%owner) .and. model%adhesion%model == 'constant') &
         call share_clump_adhesion(particles, domain, contacts, model%adhesion%clump_merge_ratio)

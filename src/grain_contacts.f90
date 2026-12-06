@@ -5,9 +5,9 @@ module grain_contacts
   use grain_particles, only: particles_t
   use grain_domain, only: domain_t, minimum_image
   use grain_walls, only: plane_distance
-  use grain_cells, only: cells_t, build_cells, neighbor_cells
+  use grain_cells, only: cells_t, build_cells, neighbor_cells, estimate_stencil_work
   use grain_adhesion, only: jkr_gap
-  use grain_parallel, only: worker_count
+  use grain_parallel, only: worker_count, partition_rows
   use grain_mpi, only: mpi_size, mpi_rank, mpi_rows, gather_mpi_pairs, contact_owner
   use grain_contact_types, only: contact_t, contacts_t, mdr_spring_count, current_geometry_as_previous
   use grain_clump_contacts, only: share_clump_adhesion
@@ -17,17 +17,24 @@ module grain_contacts
   public :: contact_owner, mdr_spring_count
   integer, parameter :: search_ok = 0, coincident_centers = 1, behind_floor = 2
 
+  type :: pair_list_t
+    integer, allocatable :: item(:,:)
+  end type pair_list_t
+
 contains
-  subroutine rebuild_contacts(particles, domain, contacts, error, work, young, wall_young)
+  subroutine rebuild_contacts(particles, domain, contacts, error, work, young, wall_young, reuse_mdr_history)
     type(particles_t), intent(in) :: particles
     type(domain_t), intent(in) :: domain
     type(contacts_t), intent(inout) :: contacts
     character(len=:), allocatable, intent(out) :: error
     real(dp), intent(in), optional :: work, young, wall_young
+    logical, intent(in), optional :: reuse_mdr_history
     type(cells_t) :: cells
     type(contacts_t) :: old
+    integer(i64), allocatable :: search_work(:)
     real(dp) :: search_gap, adhesion_work
     integer :: n, status
+    logical :: move_springs
 
     adhesion_work = 0.0_dp
     if (present(work)) adhesion_work = work
@@ -36,6 +43,10 @@ contains
     call build_cells(particles, domain, cells, error, search_gap)
     if (allocated(error)) return
     n = size(particles%id)
+    if (n >= 512 .and. (mpi_size > 1 .or. worker_count(n, 512) > 1)) &
+      call estimate_stencil_work(cells, domain, search_work)
+    move_springs = .false.
+    if (present(reuse_mdr_history)) move_springs = mpi_size == 1 .and. reuse_mdr_history .and. contacts%n > 0
     old%n = contacts%n
     old%history_distributed = contacts%history_distributed
     call move_alloc(contacts%item, old%item)
@@ -45,7 +56,10 @@ contains
     else
       call search_mpi()
     end if
-    if (status == search_ok) return
+    if (status == search_ok) then
+      if (move_springs) call transfer_local_springs()
+      return
+    end if
     call move_alloc(old%item, contacts%item)
     call move_alloc(old%row, contacts%row)
     contacts%n = old%n
@@ -57,54 +71,83 @@ contains
       error = 'Particle center is behind the floor; check positions or reduce dt.'
     end select
   contains
-    subroutine search_range(first, last, found, keep_history)
+    ! Transfer the large spring arrays only after all rows have succeeded.
+    ! This keeps the previous histories available if the search rolls back.
+    subroutine transfer_local_springs()
+      integer :: k, previous, workers
+
+      workers = worker_count(contacts%n, 512)
+      !$omp parallel do default(none) num_threads(workers) if(workers > 1) schedule(static) &
+      !$omp& shared(old, contacts) private(previous)
+      do k = 1, contacts%n
+        previous = old_index(old, contacts%item(k))
+        ! A previous contact can match at most one new (i,j,image) entry.
+        if (previous > 0) call move_alloc(old%item(previous)%micro, contacts%item(k)%micro)
+      end do
+      !$omp end parallel do
+    end subroutine transfer_local_springs
+
+    subroutine search_range(first, last, found, keep_history, pairs)
       integer, intent(in) :: first, last
       type(contacts_t), intent(inout) :: found
       logical, intent(in) :: keep_history
+      type(pair_list_t), optional, intent(out) :: pairs
       integer :: workers, capacity
 
       workers = worker_count(last-first+1, 512)
       capacity = max(16, 2*old%n/(mpi_size*workers))
       if (workers == 1) then
         call search_contact_rows(particles, domain, cells, old, found, first, last, capacity, &
-          adhesion_work, young, wall_young, keep_history, status)
+          adhesion_work, young, wall_young, keep_history, move_springs, status, pairs)
       else
-        call search_parallel(first, last, workers, capacity, found, keep_history)
+        call search_parallel(first, last, workers, capacity, found, keep_history, pairs)
       end if
     end subroutine search_range
 
-    subroutine search_parallel(first, last, workers, capacity, found, keep_history)
+    subroutine search_parallel(first, last, workers, capacity, found, keep_history, pairs)
       integer, intent(in) :: first, last, workers, capacity
       type(contacts_t), intent(inout) :: found
       logical, intent(in) :: keep_history
-      type(contacts_t) :: blocks(workers)
-      integer :: ends(0:workers), offsets(0:workers), statuses(workers), block, k, nrows
+      type(pair_list_t), optional, intent(out) :: pairs
+      type(contacts_t), allocatable :: blocks(:)
+      type(pair_list_t), allocatable :: compact(:)
+      integer, allocatable :: ends(:), offsets(:), statuses(:)
+      integer :: block, k, nrows, tiles, tile_capacity
 
       nrows = last-first+1
-      do block = 0, workers
-        ends(block) = int(int(nrows, i64)*block/workers)
-      end do
-      !$omp parallel do default(none) num_threads(workers) schedule(static) &
-      !$omp& shared(particles, domain, cells, old, blocks, ends, capacity, adhesion_work, young, wall_young, &
-      !$omp& keep_history, statuses, workers, first)
-      do block = 1, workers
-        call search_contact_rows(particles, domain, cells, old, blocks(block), first+ends(block-1), &
-          first+ends(block)-1, capacity, adhesion_work, young, wall_young, keep_history, statuses(block))
+      tiles = min(nrows, 4*workers)
+      tile_capacity = max(16, (capacity-1)*workers/tiles+1)
+      allocate(blocks(tiles), compact(tiles), ends(0:tiles), offsets(0:tiles), statuses(tiles))
+      call partition_rows(search_work, first, last, ends)
+      !$omp parallel do default(none) num_threads(workers) schedule(dynamic, 1) &
+      !$omp& shared(particles, domain, cells, old, blocks, compact, ends, tile_capacity, adhesion_work, young, wall_young, &
+      !$omp& keep_history, move_springs, statuses, tiles)
+      do block = 1, tiles
+        call search_contact_rows(particles, domain, cells, old, blocks(block), ends(block-1)+1, &
+          ends(block), tile_capacity, adhesion_work, young, wall_young, keep_history, move_springs, &
+          statuses(block), compact(block))
       end do
       !$omp end parallel do
 
       ! Concatenate contiguous rows in particle order to preserve contact order
       ! for the force sums, charging events and restart files.
       offsets(0) = 0
-      do block = 1, workers
+      do block = 1, tiles
         status = statuses(block)
         if (status /= search_ok) return
         offsets(block) = offsets(block-1)+blocks(block)%n
       end do
-      found%n = offsets(workers)
-      ! The old histories have already been copied into the blocks. Reuse their
-      ! storage for the assembled list so a steady bed does not allocate it again.
-      if (keep_history) then
+      found%n = offsets(tiles)
+      if (.not. keep_history) then
+        allocate(pairs%item(2, found%n))
+        do block = 1, tiles
+          pairs%item(:, offsets(block-1)+1:offsets(block)) = compact(block)%item(:, :blocks(block)%n)
+        end do
+        return
+      end if
+      ! The assembled list can reuse the old storage once its history has
+      ! been copied. A deferred MDR transfer still needs the old list.
+      if (.not. move_springs) then
         if (allocated(old%item)) then
           if (size(old%item) >= found%n) call move_alloc(old%item, found%item)
         end if
@@ -114,13 +157,14 @@ contains
       end if
       if (.not. allocated(found%item)) allocate(found%item(max(16, found%n, capacity*workers)))
       if (.not. allocated(found%row)) allocate(found%row(nrows+1))
-      !$omp parallel do default(none) num_threads(workers) schedule(static) &
-      !$omp& shared(found, blocks, ends, offsets, workers) private(k)
-      do block = 1, workers
+      !$omp parallel do default(none) num_threads(workers) schedule(dynamic, 1) &
+      !$omp& shared(found, blocks, ends, offsets, tiles, first) private(k)
+      do block = 1, tiles
         do k = 1, blocks(block)%n
           found%item(offsets(block-1)+k) = blocks(block)%item(k)
         end do
-        found%row(ends(block-1)+1:ends(block)) = blocks(block)%row(:ends(block)-ends(block-1))+offsets(block-1)
+        found%row(ends(block-1)-first+2:ends(block)-first+1) = &
+          blocks(block)%row(:ends(block)-ends(block-1))+offsets(block-1)
         deallocate(blocks(block)%item, blocks(block)%row)
       end do
       !$omp end parallel do
@@ -129,16 +173,20 @@ contains
 
     subroutine search_mpi()
       type(contacts_t) :: local
-      integer, allocatable :: owned(:,:), pairs(:,:)
-      integer :: first, last, i, k, workers
+      type(pair_list_t) :: owned
+      integer, allocatable :: pairs(:,:)
+      integer :: first, last, i, k, workers, ends(0:mpi_size)
 
-      call mpi_rows(n, first, last)
-      call search_range(first, last, local, .false.)
-      allocate(owned(2, local%n))
-      do k = 1, local%n
-        owned(:, k) = [local%item(k)%i, local%item(k)%j]
-      end do
-      call gather_mpi_pairs(owned, status, pairs)
+      if (allocated(search_work)) then
+        call partition_rows(search_work, 1, n, ends)
+        first = ends(mpi_rank)+1
+        last = ends(mpi_rank+1)
+      else
+        call mpi_rows(n, first, last)
+      end if
+      call search_range(first, last, local, .false., owned)
+      if (.not. allocated(owned%item)) allocate(owned%item(2, 0))
+      call gather_mpi_pairs(owned%item(:, :local%n), status, pairs)
       if (status /= search_ok) return
       contacts%n = size(pairs, 2)
       contacts%history_distributed = old%history_distributed
@@ -166,7 +214,7 @@ contains
   end subroutine rebuild_contacts
 
   subroutine search_contact_rows(particles, domain, cells, old, contacts, first, last, capacity, &
-      adhesion_work, young, wall_young, keep_history, status)
+      adhesion_work, young, wall_young, keep_history, move_springs, status, pairs)
     type(particles_t), intent(in) :: particles
     type(domain_t), intent(in) :: domain
     type(cells_t), intent(in) :: cells
@@ -175,69 +223,77 @@ contains
     integer, intent(in) :: first, last, capacity
     real(dp), intent(in) :: adhesion_work
     real(dp), intent(in), optional :: young, wall_young
-    logical, intent(in) :: keep_history
+    logical, intent(in) :: keep_history, move_springs
     integer, intent(out) :: status
+    type(pair_list_t), optional, intent(out) :: pairs
     type(contact_t) :: entry
     real(dp) :: separation(3), distance, radius_sum, gap, radius
     integer :: i, j, cell, nneighbors, neighbors(27), shift(3)
     integer(i64) :: key(3)
 
     status = search_ok
-    allocate(contacts%item(capacity), contacts%row(last-first+2))
+    if (keep_history) then
+      allocate(contacts%item(capacity), contacts%row(last-first+2))
+    else
+      allocate(pairs%item(2, capacity))
+    end if
     do i = first, last
-      contacts%row(i-first+1) = contacts%n + 1
+      if (keep_history) contacts%row(i-first+1) = contacts%n + 1
       call neighbor_cells(cells, domain, i, neighbors, nneighbors)
       do cell = 1, nneighbors
         j = cells%head(neighbors(cell))
-        do while (j > 0)
-          if (j > i) then
-            if (allocated(particles%owner)) then
-              if (particles%owner(i) == particles%owner(j)) then
+        ! Cell lists have descending particle indices. Every later entry
+        ! also belongs to a previously searched row once j reaches i.
+        do while (j > i)
+          if (allocated(particles%owner)) then
+            if (particles%owner(i) == particles%owner(j)) then
+              j = cells%next(j)
+              cycle
+            end if
+            if (allocated(particles%owner_neighbors)) then
+              if (.not. particles%owner_neighbors(particles%owner(i),particles%owner(j))) then
                 j = cells%next(j)
                 cycle
               end if
-              if (allocated(particles%owner_neighbors)) then
-                if (.not. particles%owner_neighbors(particles%owner(i),particles%owner(j))) then
-                  j = cells%next(j)
-                  cycle
-                end if
-              end if
             end if
-            call minimum_image(particles, domain, i, j, separation, shift, key)
-            radius_sum = particles%radius(i) + particles%radius(j)
-            ! Reject non-adhesive distant pairs before constructing the large
-            ! history object. Clumps generate many such candidate bead pairs.
-            if (adhesion_work<=0) then
-              if (any(abs(separation)>=radius_sum)) then
-                j=cells%next(j)
-                cycle
-              end if
-              if (sum(separation**2)>=radius_sum**2) then
-                j=cells%next(j)
-                cycle
-              end if
+          end if
+          call minimum_image(particles, domain, i, j, separation, shift, key)
+          radius_sum = particles%radius(i) + particles%radius(j)
+          ! Reject non-adhesive distant pairs before constructing the large
+          ! history object. Clumps generate many such candidate bead pairs.
+          if (adhesion_work <= 0) then
+            if (any(abs(separation) >= radius_sum)) then
+              j = cells%next(j)
+              cycle
             end if
-            distance = norm(separation)
-            entry = contact_t()
+            if (sum(separation**2) >= radius_sum**2) then
+              j = cells%next(j)
+              cycle
+            end if
+          end if
+          distance = norm(separation)
+          gap = 0.0_dp
+          if (adhesion_work > 0) then
             entry%i = i
             entry%j = j
-            entry%shift=shift
-            entry%key=key
-            gap = 0.0_dp
-            if (adhesion_work > 0 .and. old_index(old, entry) > 0) then
+            entry%key = key
+            if (old_index(old, entry) > 0) then
               radius = particles%radius(i)*particles%radius(j)/radius_sum
               gap = jkr_gap(radius, young, adhesion_work)
             end if
-            if (distance < radius_sum+gap) then
-              if (distance <= epsilon(1.0_dp) * radius_sum) then
-                status = coincident_centers
-                return
-              end if
-              if (keep_history) then
-                call pair_geometry(entry, separation, distance, particles%radius(i), radius_sum)
-                call restore_history(old, entry)
-              end if
+          end if
+          if (distance < radius_sum+gap) then
+            if (distance <= epsilon(1.0_dp) * radius_sum) then
+              status = coincident_centers
+              return
+            end if
+            if (keep_history) then
+              entry = contact_t(i=i, j=j, shift=shift, key=key)
+              call pair_geometry(entry, separation, distance, particles%radius(i), radius_sum)
+              call restore_history(old, entry, copy_micro=.not. move_springs)
               call append_contact(contacts, entry)
+            else
+              call append_pair(pairs, contacts%n, i, j)
             end if
           end if
           j = cells%next(j)
@@ -249,22 +305,42 @@ contains
           status = behind_floor
           return
         end if
-        entry = contact_t()
-        entry%i = i
         gap = 0.0_dp
-        if (adhesion_work > 0 .and. old_index(old, entry) > 0) &
-          gap = jkr_gap(particles%radius(i), wall_young, adhesion_work)
+        if (adhesion_work > 0) then
+          entry%i = i
+          entry%j = 0
+          entry%key = 0
+          if (old_index(old, entry) > 0) gap = jkr_gap(particles%radius(i), wall_young, adhesion_work)
+        end if
         if (distance < particles%radius(i)+gap) then
           if (keep_history) then
+            entry = contact_t(i=i)
             call floor_geometry(entry, domain, distance, particles%radius(i))
-            call restore_history(old, entry)
+            call restore_history(old, entry, copy_micro=.not. move_springs)
+            call append_contact(contacts, entry)
+          else
+            call append_pair(pairs, contacts%n, i, 0)
           end if
-          call append_contact(contacts, entry)
         end if
       end if
     end do
-    contacts%row(last-first+2) = contacts%n + 1
+    if (keep_history) contacts%row(last-first+2) = contacts%n + 1
   end subroutine search_contact_rows
+
+  subroutine append_pair(pairs, n, i, j)
+    type(pair_list_t), intent(inout) :: pairs
+    integer, intent(inout) :: n
+    integer, intent(in) :: i, j
+    integer, allocatable :: grown(:,:)
+
+    if (n == size(pairs%item, 2)) then
+      allocate(grown(2, 2*n))
+      grown(:, :n) = pairs%item
+      call move_alloc(grown, pairs%item)
+    end if
+    n = n+1
+    pairs%item(:, n) = [i, j]
+  end subroutine append_pair
 
   subroutine append_contact(contacts, entry)
     type(contacts_t), intent(inout) :: contacts

@@ -6,7 +6,7 @@ module grain_cells
   use grain_domain, only: domain_t
   implicit none
   private
-  public :: cells_t, build_cells, neighbor_cells
+  public :: cells_t, build_cells, neighbor_cells, estimate_stencil_work
 
   type :: cells_t
     integer :: count(3) = 1
@@ -60,6 +60,7 @@ contains
       cells%index(:, i) = 1 + int((particles%position(:, i)-cells%origin) / cells%width)
       cells%index(:, i) = max(1, min(cells%count, cells%index(:, i)))
       cell = flatten(cells%index(:, i), cells%count)
+      ! Prepending in index order keeps each list in descending index order.
       cells%next(i) = cells%head(cell)
       cells%head(cell) = i
     end do
@@ -89,6 +90,30 @@ contains
       end do
     end do
   end subroutine neighbor_cells
+
+  ! Count only pairs the search will examine (j > i). While sweeping
+  ! backwards, each cell count contains its particles in later rows.
+  subroutine estimate_stencil_work(cells, domain, prefix)
+    type(cells_t), intent(in) :: cells
+    type(domain_t), intent(in) :: domain
+    integer(i64), allocatable, intent(out) :: prefix(:)
+    integer, allocatable :: later(:)
+    integer :: n, i, cell, neighbors(27), count
+
+    n = size(cells%next)
+    allocate(later(size(cells%head)), source=0)
+    allocate(prefix(0:n))
+    prefix(0) = 0
+    do i = n, 1, -1
+      call neighbor_cells(cells, domain, i, neighbors, count)
+      prefix(i) = 1_i64+sum(later(neighbors(:count)))
+      cell = flatten(cells%index(:, i), cells%count)
+      later(cell) = later(cell)+1
+    end do
+    do i = 1, n
+      prefix(i) = prefix(i)+prefix(i-1)
+    end do
+  end subroutine estimate_stencil_work
 
   pure subroutine axis_neighbors(index, count, periodic, adjacent, n)
     integer, intent(in) :: index, count

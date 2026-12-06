@@ -4,7 +4,7 @@ program test_contact_geometry
   use grain_particles, only: particles_t, initialize_particles
   use grain_domain, only: domain_t, wrap_particles
   use grain_cells, only: cells_t, neighbor_cells
-  use grain_contacts, only: contacts_t, rebuild_contacts
+  use grain_contacts, only: contacts_t, rebuild_contacts, mdr_spring_count
   use grain_contact_force, only: contact_model_t, update_forces
   use grain_integrator, only: step_dem
   use grain_vectors, only: norm, cross, transport_tangent
@@ -14,6 +14,7 @@ program test_contact_geometry
   call cells_against_brute_force()
   call stencil_order()
   call forces_and_history()
+  call mdr_history_rebuild()
   call corrector_geometry()
   call periodic_history()
   call periodic_energy()
@@ -79,6 +80,45 @@ contains
       call check(contacts%n == expected_count, 'complete contact set')
     end do
   end subroutine cells_against_brute_force
+
+  subroutine mdr_history_rebuild()
+    type(particles_t) :: p
+    type(domain_t) :: d
+    type(contacts_t) :: contacts
+    character(len=:), allocatable :: error
+    real(dp) :: x(3,4), zero(3,4)
+    integer :: k
+
+    x = 0
+    x(1,:) = [0.0_dp, 1.9_dp, 5.0_dp, 6.9_dp]
+    zero = 0
+    call initialize_particles(p, 1.0_dp, 1.0_dp, x, zero, zero)
+    call rebuild_contacts(p, d, contacts, error, reuse_mdr_history=.true.)
+    call no_error(error)
+    call check(contacts%n == 2, 'two contacts for MDR history transfer')
+    do k = 1, 2
+      allocate(contacts%item(k)%micro(3, mdr_spring_count), source=real(k, dp))
+    end do
+
+    ! A failure after finding the first contact must preserve the old arrays.
+    p%position(:,4) = p%position(:,3)
+    call rebuild_contacts(p, d, contacts, error, reuse_mdr_history=.true.)
+    call check(allocated(error), 'coincident centers fail the rebuild')
+    call check(contacts%n == 2, 'failed rebuild preserves both contacts')
+    do k = 1, 2
+      call check(allocated(contacts%item(k)%micro), 'failed rebuild preserves MDR spring storage')
+      call check(all(contacts%item(k)%micro == real(k, dp)), 'failed rebuild preserves MDR spring values')
+    end do
+
+    p%position = x
+    call rebuild_contacts(p, d, contacts, error, reuse_mdr_history=.true.)
+    call no_error(error)
+    call check(contacts%n == 2, 'successful rebuild retains both contacts')
+    do k = 1, 2
+      call check(allocated(contacts%item(k)%micro), 'persistent contact retains MDR spring storage')
+      call check(all(contacts%item(k)%micro == real(k, dp)), 'persistent contact retains MDR spring values')
+    end do
+  end subroutine mdr_history_rebuild
 
   subroutine stencil_order()
     type(cells_t) :: cells

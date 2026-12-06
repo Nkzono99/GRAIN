@@ -91,10 +91,44 @@ interval = 250
                                                      "summary.json", "state.bin", "snapshot-000000000150.bin"))
         assert len((root / "rain-four/particles.csv").read_text().splitlines()) == 13
 
+        # A dense bed followed by sparse rows exercises weighted range boundaries.
+        def grid(spacing, height, layers):
+            return [f"[{(x+.5)*spacing}, {(y+.5)*spacing}, {height+(z+.5)*spacing}]"
+                    for z in range(layers) for y in range(8) for x in range(8)]
+
+        positions = ",\n".join(grid(1.999e-4, 0.0, 8) + grid(3.998e-4, 2.5e-3, 4))
+        skewed = f"""
+[run]
+dt = 1e-8
+steps = 4
+[particles]
+radius = 1e-4
+density = 3000.0
+positions = [
+{positions}
+]
+[material]
+young_modulus = 1e8
+[contact]
+normal = "hertz"
+restitution = 0.5
+friction = 0.5
+[output]
+particles_file = "particles.csv"
+contacts_file = "contacts.csv"
+summary_file = "summary.json"
+[checkpoint]
+file = "state.bin"
+interval = 2
+"""
+        run(root / "skewed-one", 1, skewed)
+        run(root / "skewed-four", 4, skewed)
+        match(root / "skewed-one", root / "skewed-four", ("particles.csv", "contacts.csv", "summary.json", "state.bin"))
+
         # With four ranks and two particles, the first nonempty range is off root.
         coincident = config.replace("[265.1e-6, 100e-6, 34.99e-6]", "[34.9e-6, 100e-6, 34.99e-6]")
         run(root / "coincident", 4, coincident, expect_error="Coincident particle centers")
-    print("PASS: MPI output, empty ranges, MDR checkpoints, rank-changing restart, rain and collective errors")
+    print("PASS: MPI output, weighted and empty ranges, MDR checkpoints, rank-changing restart, rain and collective errors")
 
 
 if __name__ == "__main__":
