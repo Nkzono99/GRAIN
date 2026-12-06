@@ -1,5 +1,6 @@
 ! SPDX-License-Identifier: MPL-2.0
 module grain_io
+  use, intrinsic :: iso_c_binding, only: c_int, c_char, c_null_char
   use grain_kinds, only: dp, i64
   use grain_particles, only: particles_t
   use grain_contact_types, only: contacts_t
@@ -15,40 +16,113 @@ module grain_io
   contains
     procedure :: open => open_diagnostics
     procedure :: append => append_diagnostics
+    procedure :: flush => flush_diagnostics
     procedure :: close => close_diagnostics
   end type diagnostics_file_t
 
+  interface
+    function rename_file(old,new) bind(C,name='rename') result(stat)
+      import c_char,c_int
+      character(kind=c_char), intent(in) :: old(*),new(*)
+      integer(c_int) :: stat
+    end function
+  end interface
+
 contains
 
-  subroutine open_diagnostics(file, path, rigid, error)
+  ! keep_through is given when the run resumes from its own checkpoint in the same
+  ! output directory: the existing rows up to that step stay and new rows follow them.
+  ! Otherwise the file is replaced.
+  subroutine open_diagnostics(file, path, rigid, error, keep_through)
     class(diagnostics_file_t), intent(inout) :: file
     character(len=*), intent(in) :: path
     logical, intent(in) :: rigid
     character(len=:), allocatable, intent(out) :: error
+    integer(i64), intent(in), optional :: keep_through
     integer :: unit, stat
+    logical :: exists
     character(len=512) :: message
+    character(len=:), allocatable :: header
     character(len=*), parameter :: common_columns = 'step,time_s,n,kinetic_energy_j,max_overlap_ratio,force_ratio,'
     character(len=*), parameter :: motion_columns = &
       'box_x_m,box_y_m,box_z_m,box_vx_m_s,box_vy_m_s,box_vz_m_s,box_ax_m_s2,box_ay_m_s2,box_az_m_s2'
     character(len=*), parameter :: energy_columns = 'translational_kinetic_energy_j,rotational_kinetic_energy_j'
 
     if (len(path) == 0) return
-    open(newunit=unit, file=path, status='replace', action='write', iostat=stat, iomsg=message)
+    if (rigid) then
+      header = common_columns//energy_columns//','//motion_columns//',adhesion_active'
+    else
+      header = common_columns//'adhesion_active,'//motion_columns//','//energy_columns
+    end if
+    exists = .false.
+    if (present(keep_through)) inquire(file=path, exist=exists)
+    if (exists) then
+      call keep_rows(path, header, keep_through, error)
+      if (allocated(error)) return
+      open(newunit=unit, file=path, status='old', position='append', action='write', iostat=stat, iomsg=message)
+    else
+      open(newunit=unit, file=path, status='replace', action='write', iostat=stat, iomsg=message)
+    end if
     if (stat /= 0) then
       error = 'Cannot open diagnostics: '//trim(message)
       return
     end if
     file%unit = unit
     file%rigid = rigid
-    if (rigid) then
-      write(unit, '(a)', iostat=stat, iomsg=message) &
-        common_columns//energy_columns//','//motion_columns//',adhesion_active'
-    else
-      write(unit, '(a)', iostat=stat, iomsg=message) &
-        common_columns//'adhesion_active,'//motion_columns//','//energy_columns
-    end if
+    if (exists) return
+    write(unit, '(a)', iostat=stat, iomsg=message) header
     if (stat /= 0) error = 'Cannot write diagnostics: '//trim(message)
   end subroutine open_diagnostics
+
+  ! Keep the header and the leading complete rows up to step last; rows that a stopped
+  ! run wrote after its checkpoint are dropped. The file is replaced by rename.
+  subroutine keep_rows(path, header, last, error)
+    character(len=*), intent(in) :: path, header
+    integer(i64), intent(in) :: last
+    character(len=:), allocatable, intent(out) :: error
+    character(len=4096) :: line
+    character(len=512) :: message
+    integer :: source, target, stat, read_stat, close_stat, fields, k
+    integer(i64) :: step
+
+    open(newunit=source, file=path, status='old', action='read', iostat=stat, iomsg=message)
+    if (stat /= 0) then
+      error = 'Cannot read diagnostics '//path//': '//trim(message)
+      return
+    end if
+    ! An empty file (stopped before its header was written) gets a new header.
+    read(source, '(a)', iostat=read_stat) line
+    if (read_stat == 0 .and. line /= header) then
+      close(source)
+      error = 'Cannot resume diagnostics '//path//': its columns differ from this run.'
+      return
+    end if
+    fields = count([(header(k:k) == ',', k=1,len(header))])
+    open(newunit=target, file=path//'.tmp', status='replace', action='write', iostat=stat, iomsg=message)
+    if (stat /= 0) then
+      close(source)
+      error = 'Cannot open diagnostics '//path//'.tmp: '//trim(message)
+      return
+    end if
+    write(target, '(a)', iostat=stat, iomsg=message) header
+    do while (stat == 0 .and. read_stat == 0)
+      read(source, '(a)', iostat=read_stat) line
+      if (read_stat /= 0) exit
+      ! A complete row has every field; the last row of a stopped run may be cut short.
+      if (count([(line(k:k) == ',', k=1,len_trim(line))]) /= fields) exit
+      read(line(:index(line, ',')-1), *, iostat=read_stat) step
+      if (read_stat /= 0 .or. step > last) exit
+      write(target, '(a)', iostat=stat, iomsg=message) trim(line)
+    end do
+    close(source)
+    close(target, iostat=close_stat)
+    if (stat /= 0 .or. close_stat /= 0) then
+      error = 'Cannot write diagnostics '//path//'.tmp: '//trim(message)
+      return
+    end if
+    if (rename_file(path//'.tmp'//c_null_char, path//c_null_char) /= 0) &
+      error = 'Cannot replace diagnostics '//path
+  end subroutine keep_rows
 
   subroutine append_diagnostics(file, step, time, n, kinetic, overlap, force_ratio, translation, rotation, &
       box_position, box_velocity, box_acceleration, adhesion_active, error)
@@ -74,6 +148,19 @@ contains
     end if
     if (stat /= 0) error = 'Cannot write diagnostics: '//trim(message)
   end subroutine append_diagnostics
+
+  ! Pass the rows written so far to the system before a checkpoint, so that a run
+  ! resuming from that checkpoint finds every row up to its step.
+  subroutine flush_diagnostics(file, error)
+    class(diagnostics_file_t), intent(in) :: file
+    character(len=:), allocatable, intent(out) :: error
+    integer :: stat
+    character(len=512) :: message
+
+    if (file%unit == 0) return
+    flush(file%unit, iostat=stat, iomsg=message)
+    if (stat /= 0) error = 'Cannot write diagnostics: '//trim(message)
+  end subroutine flush_diagnostics
 
   subroutine close_diagnostics(file, error)
     class(diagnostics_file_t), intent(inout) :: file

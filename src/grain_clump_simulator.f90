@@ -163,16 +163,20 @@ contains
         call read_rigid_checkpoint(cfg%restart_file,cfg%signature,shapes(shape_id)%n,completed,bodies, &
           momentum,state,shape_identity,contacts,error)
       end if
-      if (allocated(error)) return
-      if (completed > cfg%steps) then
-        error='run.steps is earlier than the checkpoint step.'
+      if (.not. allocated(error)) then
+        if (completed > cfg%steps) error='run.steps is earlier than the checkpoint step.'
+      end if
+      if (.not. allocated(error)) then
+        n=size(bodies%id)
+        if ((source%mode /= 'rain' .and. n /= ntotal) .or. (generated .and. state%inserted /= n)) &
+          error='Rigid checkpoint particle count does not match the deposition state.'
+      end if
+      if (allocated(error)) then
+        if (cfg%resuming) error='checkpoint.resume = "auto" cannot continue from '//cfg%restart_file// &
+          ' (left unchanged; move it away to start over): '//error
         return
       end if
-      n=size(bodies%id)
-      if ((source%mode /= 'rain' .and. n /= ntotal) .or. (generated .and. state%inserted /= n)) then
-        error='Rigid checkpoint particle count does not match the deposition state.'
-        return
-      end if
+      if (cfg%resuming) print '(3a,i0)', 'Resuming from ', cfg%checkpoint_file, ' at step ', completed
       ! Recover shape-dependent properties without drawing new orientations
       ! or reconstructing angular momentum from the rounded angular velocity.
       call setup_bodies(n+1)
@@ -204,7 +208,11 @@ contains
     end if
     if (allocated(error)) return
     ready_time = vibration_end(cfg%vibration)
-    call diagnostics%open(cfg%diagnostics_file, rigid=.true., error=error)
+    if (cfg%resuming) then
+      call diagnostics%open(cfg%diagnostics_file, rigid=.true., error=error, keep_through=completed)
+    else
+      call diagnostics%open(cfg%diagnostics_file, rigid=.true., error=error)
+    end if
     if (.not. allocated(error)) call evolve()
     call diagnostics%close(error)
     if (allocated(error)) return
@@ -347,6 +355,9 @@ contains
     subroutine save_checkpoint(step)
       integer(i64), intent(in) :: step
 
+      ! A run resuming from this checkpoint keeps the diagnostics rows up to its step.
+      call diagnostics%flush(error)
+      if (allocated(error)) return
       if (levelset) then
         call write_rigid_checkpoint(cfg%checkpoint_file,cfg%signature,step,bodies,momentum,state, &
           shape_identity,n,contacts,error,patches)

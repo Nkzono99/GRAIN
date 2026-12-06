@@ -45,7 +45,12 @@ contains
     ! All ranks must finish reading a restart before the writer can replace it.
     call sync_mpi()
     if (writer .and. mpi_size > 1) print '(a,i0)', 'MPI ranks: ', mpi_size
-    if (writer) call diagnostics%open(config%diagnostics_file, rigid=.false., error=error)
+    if (writer .and. config%resuming) then
+      print '(3a,i0)', 'Resuming from ', config%checkpoint_file, ' at step ', completed
+      call diagnostics%open(config%diagnostics_file, rigid=.false., error=error, keep_through=completed)
+    else if (writer) then
+      call diagnostics%open(config%diagnostics_file, rigid=.false., error=error)
+    end if
     if (.not. allocated(error)) call evolve()
     call diagnostics%close(error)
     if (allocated(error)) return
@@ -82,9 +87,12 @@ contains
           call read_checkpoint(config%restart_file, config%signature, max_particles, completed, particles, contacts, &
             deposition, error)
         end if
-        if (allocated(error)) return
-        if (completed > config%steps) then
-          error = 'run.steps is earlier than the checkpoint step.'
+        if (.not. allocated(error)) then
+          if (completed > config%steps) error = 'run.steps is earlier than the checkpoint step.'
+        end if
+        if (allocated(error)) then
+          if (config%resuming) error = 'checkpoint.resume = "auto" cannot continue from '//config%restart_file// &
+            ' (left unchanged; move it away to start over): '//error
           return
         end if
       end if
@@ -199,6 +207,9 @@ contains
     subroutine save_checkpoint(step)
       integer(i64), intent(in) :: step
 
+      ! A run resuming from this checkpoint keeps the diagnostics rows up to its step.
+      if (writer) call diagnostics%flush(error)
+      if (allocated(error)) return
       if (charging) then
         call write_distributed_checkpoint(config%checkpoint_file, config%signature, step, particles, contacts, &
           deposition, error, charging_state%floor_charge)
