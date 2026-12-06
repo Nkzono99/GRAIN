@@ -15,7 +15,7 @@ module grain_clump_simulator
   use grain_rigid, only: clump_shape_t,read_clump,rotation_matrix,rigid_omega,rigid_drift
   use grain_vectors, only: cross
   use grain_io, only: diagnostics_file_t,write_particles_csv,write_contacts_csv,write_summary
-  use grain_checkpoint, only: write_snapshot
+  use grain_checkpoint, only: write_snapshot, write_rigid_checkpoint, read_rigid_checkpoint, checkpoint_shape_identity
   use grain_vibration, only: box_motion,vibration_end
   use grain_levelset, only: levelset_shape_t,levelset_settings_t,patches_t,is_levelset_file,read_levelset, &
     levelset_forces,write_patches_csv
@@ -44,7 +44,8 @@ contains
     type(diagnostics_file_t) :: diagnostics
     integer :: n,i,a,k,j,axis,h,ns,ntotal
     integer(i64) :: completed
-    logical :: generated
+    integer(i64), allocatable :: shape_identity(:,:)
+    logical :: generated, restarting, checkpointing
     character(len=:), allocatable :: status
     type(levelset_shape_t), allocatable :: lshapes(:)
     type(levelset_settings_t) :: lset
@@ -52,12 +53,6 @@ contains
     logical :: levelset
     character(len=:), allocatable :: path
 
-    ! Explicitly reject capabilities that would otherwise silently retain sphere
-    ! assumptions. Checkpoints require a new rigid-body format before support.
-    if (len(cfg%restart_file)>0 .or. len(cfg%checkpoint_file)>0) then
-      error='Rigid clumps do not yet support checkpoints; omit [checkpoint].'
-      return
-    end if
     if (cfg%contact%rolling /= 'none') then
       error='Rigid clumps currently require rolling.model="none" (the shape resists rolling).'
       return
@@ -76,12 +71,21 @@ contains
       return
     end if
     ns=max(1,size(cfg%shape_files))
+    restarting = len(cfg%restart_file) > 0
+    checkpointing = len(cfg%checkpoint_file) > 0
+    if (restarting .or. checkpointing) allocate(shape_identity(2,ns))
     allocate(shapes(ns),lshapes(ns))
     do h=1,ns
       if (size(cfg%shape_files)>0) then
         path=trim(cfg%shape_files(h))
       else
         path=cfg%shape_file
+      end if
+      if (checkpointing) then
+        if (path == cfg%checkpoint_file .or. path == cfg%checkpoint_file//'.tmp') then
+          error='checkpoint.file must differ from the input shape files.'
+          return
+        end if
       end if
       if (h==1) levelset=is_levelset_file(path)
       if (is_levelset_file(path) .neqv. levelset) then
@@ -99,7 +103,18 @@ contains
         call read_clump(path,shapes(h),error)
       end if
       if (allocated(error)) return
+      if (allocated(shape_identity)) then
+        call checkpoint_shape_identity(path,shape_identity(:,h),error)
+        if (allocated(error)) return
+      end if
     end do
+    if (checkpointing) then
+      if (cfg%checkpoint_file == cfg%particles_file//'.shapes.csv' .or. &
+          (.not. levelset .and. cfg%checkpoint_file == cfg%particles_file//'.beads.csv')) then
+        error='checkpoint.file must differ from the rigid body output files.'
+        return
+      end if
+    end if
     if (levelset .and. cfg%contact%adhesion%clump_merge_given) then
       error='adhesion.clump_merge_ratio applies to sphere-proxy clumps; level-set patches use levelset.patch_ratio.'
       return
@@ -139,7 +154,29 @@ contains
     source%radius_max=source%radius_max*bound
     source%radius_std=source%radius_std*bound
     if (allocated(source%radius_edges)) source%radius_edges=source%radius_edges*bound
-    if (generated) then
+    completed=0
+    if (restarting) then
+      if (levelset) then
+        call read_rigid_checkpoint(cfg%restart_file,cfg%signature,max(1,shapes(shape_id)%n),completed,bodies, &
+          momentum,state,shape_identity,contacts,error,patches)
+      else
+        call read_rigid_checkpoint(cfg%restart_file,cfg%signature,shapes(shape_id)%n,completed,bodies, &
+          momentum,state,shape_identity,contacts,error)
+      end if
+      if (allocated(error)) return
+      if (completed > cfg%steps) then
+        error='run.steps is earlier than the checkpoint step.'
+        return
+      end if
+      n=size(bodies%id)
+      if ((source%mode /= 'rain' .and. n /= ntotal) .or. (generated .and. state%inserted /= n)) then
+        error='Rigid checkpoint particle count does not match the deposition state.'
+        return
+      end if
+      ! Recover shape-dependent properties without drawing new orientations
+      ! or reconstructing angular momentum from the rounded angular velocity.
+      call setup_bodies(n+1)
+    else if (generated) then
       call initialize_deposition(source,cfg%domain,cfg%radius*bound,cfg%density,bodies,state)
       bodies%radius=bodies%radius/bound
     else
@@ -148,15 +185,23 @@ contains
       bodies%radius=cfg%radii
     end if
     n=size(bodies%id)
-    allocate(momentum(3,n),source=0.0_dp)
+    if (.not. restarting) then
+      allocate(momentum(3,n),source=0.0_dp)
+      call setup_bodies(1)
+    end if
     model=cfg%contact
     if (.not. state%adhesion_active) model%adhesion%model='none'
-    call setup_bodies(1)
     call rebuild_proxies()
     if (allocated(error)) return
-    call box_motion(cfg%vibration,0.0_dp,box_x,box_v,box_a)
+    call box_motion(cfg%vibration,completed*cfg%dt,box_x,box_v,box_a)
     gravity_now=cfg%domain%gravity-box_a
-    call forces(0.0_dp)
+    if (restarting) then
+      ! The checkpoint contains the force and torque for the next half kick.
+      ! Refresh only derived kinematics and leave saved contact histories alone.
+      call update_proxies()
+    else
+      call forces(0.0_dp)
+    end if
     if (allocated(error)) return
     ready_time = vibration_end(cfg%vibration)
     call diagnostics%open(cfg%diagnostics_file, rigid=.true., error=error)
@@ -171,6 +216,10 @@ contains
     if (.not. ieee_is_finite(kinetic) .or. any(.not. ieee_is_finite(bodies%orientation))) then
       error='Non-finite rigid clump state; reduce dt.'
       return
+    end if
+    if (checkpointing) then
+      call save_checkpoint(completed)
+      if (allocated(error)) return
     end if
     call write_particles_csv(cfg%particles_file,bodies,error)
     if (allocated(error)) return
@@ -208,12 +257,12 @@ contains
       real(dp) :: time
       logical :: changed, enable_adhesion
 
-      completed=0
-      if (cfg%snapshot_interval>0) then
+      if (state%converged) return
+      if (cfg%snapshot_interval>0 .and. completed==0) then
         call write_snapshot(cfg%snapshot_prefix,0_i64,cfg%dt,bodies,error)
         if (allocated(error)) return
       end if
-      do step=1,int(cfg%steps,i64)
+      do step=completed+1_i64,int(cfg%steps,i64)
         oldn=n
         time=real(step,dp)*cfg%dt
         call box_motion(cfg%vibration,time,box_x,box_v,box_a)
@@ -285,9 +334,27 @@ contains
             if (allocated(error)) return
           end if
         end if
+        if (cfg%checkpoint_interval>0) then
+          if (modulo(step,int(cfg%checkpoint_interval,i64))==0) then
+            call save_checkpoint(step)
+            if (allocated(error)) return
+          end if
+        end if
         if (state%converged) exit
       end do
     end subroutine evolve
+
+    subroutine save_checkpoint(step)
+      integer(i64), intent(in) :: step
+
+      if (levelset) then
+        call write_rigid_checkpoint(cfg%checkpoint_file,cfg%signature,step,bodies,momentum,state, &
+          shape_identity,n,contacts,error,patches)
+      else
+        call write_rigid_checkpoint(cfg%checkpoint_file,cfg%signature,step,bodies,momentum,state, &
+          shape_identity,size(beads%id),contacts,error)
+      end if
+    end subroutine save_checkpoint
 
     subroutine setup_bodies(first)
       integer, intent(in) :: first

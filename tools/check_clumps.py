@@ -96,12 +96,37 @@ friction=0.0
         self.assertAlmostEqual(result["wx"], 0)
         self.assertAlmostEqual(result["wz"], 0)
 
-    def test_unsupported_checkpoint_and_invalid_shape_fail(self):
+    def test_invalid_shape_fails(self):
         shape = "GRAINCLUMP1\n1\n1 0.4 0.4 0.4 1\n0 0 0 1\n"
-        message = self.run_case("restart", shape, material='[checkpoint]\nfile="checkpoint.bin"', success=False)
-        self.assertIn("do not yet support checkpoints", message)
         message = self.run_case("bad", shape.replace("0.4 0.4 0.4", "-1 0.4 0.4"), success=False)
         self.assertIn("positive", message)
+
+    def test_checkpoint_preserves_angular_momentum_and_contacts(self):
+        shape = "GRAINCLUMP1\n2\n1 0.2 0.5 0.5 1\n0.5 0 -0.3 0.25\n-0.5 0 0.3 0.25\n"
+        material = '''contacts_file="contacts.csv"
+[material]
+young_modulus=10000.0
+[contact]
+normal="hertz"
+restitution=0.5
+friction=0.5
+[checkpoint]
+file="state.bin"
+interval=5
+'''
+        options = dict(extra="floor_offset=0.0", positions="[[0.0,0.0,0.54]]", omega="[[0.3,0.5,0.7]]")
+        self.run_case("full", shape, steps=50, material=material, **options)
+        self.run_case("partial", shape, steps=23, material=material, **options)
+        partial_contacts = (self.root / "partial/contacts.csv").read_text().splitlines()
+        self.assertGreater(len(partial_contacts), 1, "split while a contact is active")
+        restart = material + 'restart="../partial/state.bin"\n'
+        self.run_case("continued", shape, steps=50, material=restart, **options)
+        for artifact in ("particles.csv", "particles.csv.beads.csv", "contacts.csv", "summary.json", "state.bin"):
+            self.assertEqual((self.root / "full" / artifact).read_bytes(),
+                             (self.root / "continued" / artifact).read_bytes(), artifact)
+        changed_shape = shape.replace("1 0.2 0.5 0.5 1", "2 0.2 0.5 0.5 1")
+        error = self.run_case("changed", changed_shape, steps=50, material=restart, success=False, **options)
+        self.assertIn("Restart shape contents differ", error)
 
     def test_pair_collision_conserves_total_momentum_and_torque(self):
         shape = "GRAINCLUMP1\n2\n1 0.2 0.5 0.5 1\n0.5 0 -0.3 0.25\n-0.5 0 0.3 0.25\n"

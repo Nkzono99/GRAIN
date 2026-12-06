@@ -110,12 +110,13 @@ class RunopsAdapter(unittest.TestCase):
         self.assertTrue((self.run / "work/snapshots").is_dir())
         self.assertNotIn(str(self.run), text)
 
-    def test_render_omits_checkpoint_for_rigid_clumps(self):
+    @unittest.skipUnless(HAS_RUNOPS, "optional runops dependency not installed")
+    def test_render_sets_checkpoint_for_rigid_clumps(self):
         clump = self.make_run("clump", EXPLICIT.replace("[checkpoint]\ninterval = 2\n", "").replace(
             "density = 3000.0\n", 'density = 3000.0\nshape_file = "shape.clump"\n'))
         self.adapter.render_inputs({}, clump)
         config = tomllib.loads((clump / "input/grain.toml").read_text())
-        self.assertNotIn("checkpoint", config)
+        self.assertEqual(config["checkpoint"]["file"], "../work/checkpoint.bin")
         self.assertEqual(config["particles"]["shape_file"], "shape.clump")
         self.assertEqual(config["output"]["particles_file"], "../work/particles.csv")
 
@@ -149,6 +150,33 @@ class RunopsAdapter(unittest.TestCase):
         execute(full)
         self.assertEqual((moved / "work/particles.csv").read_bytes(), (full / "work/particles.csv").read_bytes())
         self.assertEqual(self.adapter.progress(moved), {"done": 10, "total": 10, "unit": "step", "start": 5})
+
+    @unittest.skipUnless(HAS_RUNOPS and EXECUTABLE, "set GRAIN_TEST_EXECUTABLE and install runops")
+    def test_rigid_checkpoint_can_extend_a_run(self):
+        config = EXPLICIT.replace("density = 3000.0\n", 'density = 3000.0\nshape_file = "shape.clump"\n')
+
+        def prepare(name, steps):
+            run = self.make_run(name, config)
+            (run / "input/shape.clump").write_text("GRAINCLUMP1\n1\n1 0.4 0.4 0.4 1\n0 0 0 1\n")
+            self.adapter.render_inputs({"run.steps": steps}, run)
+            return run
+
+        def execute(run):
+            result = subprocess.run([EXECUTABLE, "input/grain.toml"], cwd=run, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(self.adapter.detect_status(run), "completed")
+
+        source = prepare("rigid-source", 5)
+        execute(source)
+        self.assertEqual(_checkpoint_step(source / "work/checkpoint.bin"), 5)
+        continued = prepare("rigid-continued", 10)
+        self.adapter.extend_inputs(source, continued, {})
+        shutil.rmtree(source)
+        execute(continued)
+        full = prepare("rigid-full", 10)
+        execute(full)
+        for artifact in ("work/particles.csv", "work/checkpoint.bin"):
+            self.assertEqual((continued / artifact).read_bytes(), (full / artifact).read_bytes())
 
     @unittest.skipUnless(HAS_RUNOPS and EXECUTABLE, "set GRAIN_TEST_EXECUTABLE and install runops")
     def test_real_template_step_limit_is_not_a_settled_packing(self):

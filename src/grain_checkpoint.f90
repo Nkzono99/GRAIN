@@ -8,12 +8,15 @@ module grain_checkpoint
   use grain_orientation, only: valid_orientation
   use grain_contact_types, only: contacts_t, contact_t, mdr_spring_count
   use grain_contact_exchange, only: gather_checkpoint_history, discard_remote_springs
+  use grain_levelset, only: patches_t
   use grain_deposition, only: deposition_state_t
   use grain_mpi, only: mpi_rank
   implicit none
   private
   public :: write_checkpoint, write_distributed_checkpoint, read_checkpoint, write_snapshot
+  public :: write_rigid_checkpoint, read_rigid_checkpoint, checkpoint_shape_identity
   character(len=12), parameter :: magic = 'PEM3DCK0004'
+  character(len=12), parameter :: rigid_magic = 'GRAINRCK0001'
   character(len=8), parameter :: charge_magic = 'TRIBO001'
   interface
     function rename_file(old,new) bind(C,name='rename') result(stat)
@@ -49,10 +52,9 @@ contains
     type(deposition_state_t), intent(in) :: state
     character(len=:), allocatable, intent(out) :: error
     real(dp), intent(in), optional :: floor_charge
-    integer :: unit,stat,close_stat,n,k
+    integer :: unit,stat,n,k
     integer, allocatable :: row(:)
     character(len=512) :: message
-    integer(i64) :: checksum, bytes
     n = size(p%id)
     allocate(row(n+1),source=1)
     if (allocated(c%row)) row = c%row
@@ -62,8 +64,10 @@ contains
       error = 'Cannot open checkpoint '//path//': '//trim(message)
       return
     end if
-    write(unit,iostat=stat,iomsg=message) magic,len(signature),signature,step,n,c%n,state, &
-      p%id,p%image,p%radius,p%mass,p%inertia,p%position,p%velocity,p%omega,p%orientation,p%force,p%torque,row
+    message = ''
+    write(unit,iostat=stat,iomsg=message) magic,len(signature),signature,step,n,c%n,state
+    if (stat == 0) call write_particles(unit,p,stat)
+    if (stat == 0) write(unit,iostat=stat,iomsg=message) row
     do k=1,c%n
       if (stat /= 0) exit
       call write_contact(unit,c%item(k),stat)
@@ -80,18 +84,7 @@ contains
         if (stat == 0 .and. c%n > 0) write(unit,iostat=stat,iomsg=message) c%item(:c%n)%area_charged
       end if
     end if
-    if (stat == 0) then
-      inquire(unit=unit,size=bytes)
-      call file_checksum(unit,bytes,checksum,stat)
-      if (stat == 0) write(unit,pos=bytes+1,iostat=stat) checksum
-    end if
-    close(unit,iostat=close_stat)
-    if (stat /= 0 .or. close_stat /= 0) then
-      error = 'Cannot write checkpoint '//path//': '//trim(message)
-      return
-    end if
-    stat = rename_file(path//'.tmp'//c_null_char,path//c_null_char)
-    if (stat /= 0) error = 'Cannot atomically replace checkpoint '//path
+    call finish_checkpoint(unit,path,stat,message,error)
   end subroutine
 
   subroutine read_checkpoint(path,signature,max_particles,step,p,c,state,error,floor_charge)
@@ -110,7 +103,6 @@ contains
     character(len=512) :: message
     integer :: unit,stat,n,length,k,i,j
     integer(i64) :: bytes,checksum,expected,position
-    real(dp), allocatable :: zero(:,:)
     open(newunit=unit,file=path,status='old',access='stream',form='unformatted',action='read',iostat=stat,iomsg=message)
     if (stat /= 0) then
       error = 'Cannot open restart '//path//': '//trim(message)
@@ -140,11 +132,10 @@ contains
       end if
       if (n < 1 .or. n > max_particles .or. step < 0 .or. c%n < 0) exit
       if (int(c%n,i64) > int(n,i64)*(n+1)/2) exit
-      allocate(zero(3,n),source=0.0_dp)
-      call initialize_particles(p,1.0_dp,1.0_dp,zero,zero,zero)
+      call read_particles(unit,n,p,stat)
+      if (stat /= 0) exit
       allocate(c%row(n+1),c%item(c%n))
-      read(unit,iostat=stat) p%id,p%image,p%radius,p%mass,p%inertia,p%position,p%velocity,p%omega, &
-        p%orientation,p%force,p%torque,c%row
+      read(unit,iostat=stat) c%row
       if (stat /= 0) exit
       do k=1,c%n
         call read_contact(unit,c%item(k),stat)
@@ -163,11 +154,7 @@ contains
       end if
       inquire(unit=unit,pos=position)
       if (position /= bytes-7) exit
-      if (any(p%id /= [(i,i=1,n)]) .or. any(p%radius <= 0) .or. any(p%mass <= 0) .or. any(p%inertia <= 0)) exit
-      if (any(.not. ieee_is_finite(p%position)) .or. any(.not. ieee_is_finite(p%velocity)) .or. &
-          any(.not. ieee_is_finite(p%omega)) .or. any(.not. ieee_is_finite(p%force)) .or. &
-          any(.not. ieee_is_finite(p%torque)) .or. any(.not. ieee_is_finite(p%radius)) .or. &
-          any(.not. ieee_is_finite(p%mass)) .or. any(.not. ieee_is_finite(p%inertia))) exit
+      if (.not. valid_particle_data(p)) exit
       if (c%row(1) /= 1 .or. c%row(n+1) /= c%n+1) exit
       if (any(c%row(2:) < c%row(:n))) exit
       do i=1,n
@@ -189,6 +176,257 @@ contains
     close(unit)
     if (.not. allocated(error)) error = 'Invalid, incompatible or corrupt checkpoint: '//path
   end subroutine
+
+  subroutine checkpoint_shape_identity(path,identity,error)
+    character(len=*), intent(in) :: path
+    integer(i64), intent(out) :: identity(2)
+    character(len=:), allocatable, intent(out) :: error
+    integer :: unit,stat
+
+    open(newunit=unit,file=path,access='stream',form='unformatted',status='old',action='read',iostat=stat)
+    if (stat == 0) then
+      inquire(unit=unit,size=identity(1),iostat=stat)
+      if (stat == 0) call file_checksum(unit,identity(1),identity(2),stat)
+      close(unit)
+    end if
+    if (stat /= 0) error = 'Cannot read shape identity for checkpoint: '//path
+  end subroutine checkpoint_shape_identity
+
+  ! Rigid checkpoints share the particle and contact codecs with spheres.
+  ! Their contact rows index beads for clumps and bodies for level-set patches.
+  subroutine write_rigid_checkpoint(path,signature,step,p,momentum,state,shapes,rows,c,error,patches)
+    character(len=*), intent(in) :: path,signature
+    integer(i64), intent(in) :: step,shapes(:,:)
+    type(particles_t), intent(in) :: p
+    real(dp), intent(in) :: momentum(:,:)
+    type(deposition_state_t), intent(in) :: state
+    integer, intent(in) :: rows
+    type(contacts_t), intent(in) :: c
+    character(len=:), allocatable, intent(out) :: error
+    type(patches_t), optional, intent(in) :: patches
+    integer :: unit,stat,n
+    character(len=512) :: message
+
+    open(newunit=unit,file=path//'.tmp',status='replace',access='stream',form='unformatted', &
+      action='readwrite',iostat=stat,iomsg=message)
+    if (stat /= 0) then
+      error = 'Cannot open checkpoint '//path//': '//trim(message)
+      return
+    end if
+    message = ''
+    write(unit,iostat=stat,iomsg=message) rigid_magic,len(signature),signature,step, &
+      size(p%id),merge(2,1,present(patches)),state,shapes
+    if (stat == 0) call write_particles(unit,p,stat)
+    if (stat == 0) write(unit,iostat=stat) momentum
+    if (stat == 0) then
+      if (present(patches)) then
+        n = patches%n
+        call write_rigid_contacts(unit,rows,n,patches%row,patches%item,stat)
+        if (stat == 0) write(unit,iostat=stat) patches%max_overlap,patches%late,patches%off_grid,patches%max_offset
+        if (stat == 0 .and. n > 0) write(unit,iostat=stat) patches%point(:,:n),patches%lever_j(:,:n), &
+          patches%anchor(:,:n),patches%offset(:n)
+      else
+        call write_rigid_contacts(unit,rows,c%n,c%row,c%item,stat)
+      end if
+    end if
+    call finish_checkpoint(unit,path,stat,message,error)
+  end subroutine write_rigid_checkpoint
+
+  subroutine read_rigid_checkpoint(path,signature,members,step,p,momentum,state,shapes,c,error,patches)
+    character(len=*), intent(in) :: path,signature
+    integer, intent(in) :: members(:)
+    integer(i64), intent(in) :: shapes(:,:)
+    integer(i64), intent(out) :: step
+    type(particles_t), intent(out) :: p
+    real(dp), allocatable, intent(out) :: momentum(:,:)
+    type(deposition_state_t), intent(out) :: state
+    type(contacts_t), intent(out) :: c
+    character(len=:), allocatable, intent(out) :: error
+    type(patches_t), optional, intent(out) :: patches
+    character(len=len(signature)) :: saved_signature
+    character(len=12) :: marker
+    integer(i64) :: saved_shapes(size(shapes,1),size(shapes,2)), bytes, checksum, expected, position, rows
+    integer :: unit,stat,length,n,kind,i,k
+    character(len=512) :: message
+
+    open(newunit=unit,file=path,status='old',access='stream',form='unformatted',action='read',iostat=stat,iomsg=message)
+    if (stat /= 0) then
+      error = 'Cannot open restart '//path//': '//trim(message)
+      return
+    end if
+    do
+      inquire(unit=unit,size=bytes)
+      if (bytes < 64) exit
+      call file_checksum(unit,bytes-8,checksum,stat)
+      if (stat /= 0) exit
+      read(unit,pos=bytes-7,iostat=stat) expected
+      if (stat /= 0) exit
+      if (checksum /= expected) exit
+      read(unit,pos=1,iostat=stat) marker,length
+      if (stat /= 0) exit
+      if (marker /= rigid_magic .or. length /= len(signature)) exit
+      read(unit,iostat=stat) saved_signature,step,n,kind,state,saved_shapes
+      if (stat /= 0) exit
+      if (saved_signature /= signature) then
+        error = 'Restart physics/deposition settings differ from the checkpoint.'
+        exit
+      end if
+      if (any(shapes /= saved_shapes)) then
+        error = 'Restart shape contents differ from the checkpoint.'
+        exit
+      end if
+      if (kind /= merge(2,1,present(patches))) exit
+      if (n < 1 .or. n > size(members) .or. int(n,i64)*192 > bytes .or. step < 0) exit
+      if (state%inserted < 0 .or. state%inserted > n .or. state%quiet < 0) exit
+      if (.not. ieee_is_finite(state%next_release)) exit
+      rows = sum(int(members(:n),i64))
+      if (rows < 1 .or. rows >= huge(0) .or. rows*4 > bytes) exit
+
+      call read_particles(unit,n,p,stat)
+      if (stat /= 0) exit
+      if (.not. valid_particle_data(p)) exit
+      do i=1,n
+        if (.not. valid_orientation(p%orientation(:,i))) exit
+      end do
+      if (i <= n) exit
+      allocate(momentum(3,n))
+      read(unit,iostat=stat) momentum
+      if (stat /= 0) exit
+      if (any(.not. ieee_is_finite(momentum))) exit
+
+      if (present(patches)) then
+        call read_rigid_contacts(unit,int(rows),bytes,patches%n,patches%row,patches%item,stat)
+        if (stat /= 0) exit
+        read(unit,iostat=stat) patches%max_overlap,patches%late,patches%off_grid,patches%max_offset
+        if (stat /= 0) exit
+        k = patches%n
+        allocate(patches%point(3,k),patches%lever_j(3,k),patches%anchor(3,k),patches%offset(k))
+        if (k > 0) read(unit,iostat=stat) patches%point,patches%lever_j,patches%anchor,patches%offset
+        if (stat /= 0) exit
+        if (any(.not. ieee_is_finite(patches%point)) .or. any(.not. ieee_is_finite(patches%lever_j)) .or. &
+            any(.not. ieee_is_finite(patches%anchor)) .or. any(.not. ieee_is_finite(patches%offset))) exit
+      else
+        call read_rigid_contacts(unit,int(rows),bytes,c%n,c%row,c%item,stat)
+        if (stat /= 0) exit
+      end if
+      inquire(unit=unit,pos=position)
+      if (position /= bytes-7) exit
+      close(unit)
+      return
+    end do
+    close(unit)
+    if (.not. allocated(error)) error = 'Invalid, incompatible or corrupt rigid checkpoint: '//path
+  end subroutine read_rigid_checkpoint
+
+  subroutine write_rigid_contacts(unit,rows,n,row,item,stat)
+    integer, intent(in) :: unit,rows,n
+    integer, allocatable, intent(in) :: row(:)
+    type(contact_t), allocatable, intent(in) :: item(:)
+    integer, intent(out) :: stat
+    integer :: k
+
+    if (allocated(row)) then
+      write(unit,iostat=stat) n,row
+    else
+      write(unit,iostat=stat) n,(1,k=1,rows+1)
+    end if
+    do k=1,n
+      if (stat /= 0) return
+      call write_contact(unit,item(k),stat)
+      if (stat == 0) write(unit,iostat=stat) item(k)%adhesion_scale,item(k)%area
+    end do
+  end subroutine write_rigid_contacts
+
+  subroutine read_rigid_contacts(unit,rows,bytes,n,row,item,stat)
+    integer, intent(in) :: unit,rows
+    integer(i64), intent(in) :: bytes
+    integer, intent(out) :: n,stat
+    integer, allocatable, intent(out) :: row(:)
+    type(contact_t), allocatable, intent(out) :: item(:)
+    integer :: i,j,k
+
+    read(unit,iostat=stat) n
+    if (stat /= 0) return
+    ! A contact contains well over 128 bytes, even without an MDR array.
+    if (n < 0 .or. n == huge(n) .or. int(n,i64)*128 > bytes) then
+      stat = 1
+      return
+    end if
+    allocate(row(rows+1),item(n))
+    read(unit,iostat=stat) row
+    if (stat /= 0) return
+    if (row(1) /= 1 .or. row(rows+1) /= n+1 .or. any(row(2:) < row(:rows))) then
+      stat = 1
+      return
+    end if
+    do i=1,rows
+      do k=row(i),row(i+1)-1
+        call read_contact(unit,item(k),stat)
+        if (stat /= 0) return
+        read(unit,iostat=stat) item(k)%adhesion_scale,item(k)%area
+        if (stat /= 0) return
+        j = item(k)%j
+        if (item(k)%i /= i .or. j < 0 .or. j > rows .or. (j /= 0 .and. j <= i)) then
+          stat = 1
+          return
+        end if
+      end do
+    end do
+  end subroutine read_rigid_contacts
+
+  subroutine write_particles(unit,p,stat)
+    integer, intent(in) :: unit
+    type(particles_t), intent(in) :: p
+    integer, intent(out) :: stat
+
+    write(unit,iostat=stat) p%id,p%image,p%radius,p%mass,p%inertia,p%position,p%velocity,p%omega, &
+      p%orientation,p%force,p%torque
+  end subroutine write_particles
+
+  subroutine read_particles(unit,n,p,stat)
+    integer, intent(in) :: unit,n
+    type(particles_t), intent(out) :: p
+    integer, intent(out) :: stat
+    real(dp), allocatable :: zero(:,:)
+
+    allocate(zero(3,n),source=0.0_dp)
+    call initialize_particles(p,1.0_dp,1.0_dp,zero,zero,zero)
+    read(unit,iostat=stat) p%id,p%image,p%radius,p%mass,p%inertia,p%position,p%velocity,p%omega, &
+      p%orientation,p%force,p%torque
+  end subroutine read_particles
+
+  logical function valid_particle_data(p) result(valid)
+    type(particles_t), intent(in) :: p
+    integer :: i
+
+    valid = all(p%id == [(i,i=1,size(p%id))]) .and. all(p%radius > 0) .and. all(p%mass > 0) .and. &
+      all(p%inertia > 0) .and. all(ieee_is_finite(p%position)) .and. all(ieee_is_finite(p%velocity)) .and. &
+      all(ieee_is_finite(p%omega)) .and. all(ieee_is_finite(p%force)) .and. all(ieee_is_finite(p%torque)) .and. &
+      all(ieee_is_finite(p%radius)) .and. all(ieee_is_finite(p%mass)) .and. all(ieee_is_finite(p%inertia))
+  end function valid_particle_data
+
+  subroutine finish_checkpoint(unit,path,stat,message,error)
+    integer, intent(in) :: unit
+    character(len=*), intent(in) :: path,message
+    integer, intent(inout) :: stat
+    character(len=:), allocatable, intent(out) :: error
+    integer(i64) :: bytes,checksum
+    integer :: close_stat
+
+    if (stat == 0) then
+      inquire(unit=unit,size=bytes,iostat=stat)
+      if (stat == 0) call file_checksum(unit,bytes,checksum,stat)
+      if (stat == 0) write(unit,pos=bytes+1,iostat=stat) checksum
+    end if
+    close(unit,iostat=close_stat)
+    if (stat /= 0 .or. close_stat /= 0) then
+      error = 'Cannot write checkpoint '//path
+      if (len_trim(message) > 0) error = error//': '//trim(message)
+      return
+    end if
+    stat = rename_file(path//'.tmp'//c_null_char,path//c_null_char)
+    if (stat /= 0) error = 'Cannot atomically replace checkpoint '//path
+  end subroutine finish_checkpoint
 
   subroutine write_contact(unit,c,stat)
     integer, intent(in) :: unit

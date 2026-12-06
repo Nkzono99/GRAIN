@@ -97,7 +97,7 @@ GRAIN の入力 TOML で指定できる全キーを、節ごとにまとめて�
 clump 寸法に掛ける倍率 [m] で、同梱の実測 clump では体積等価半径に当たります。
 
 非球形剛体は明示配置・`rain`・`settle`・`settle_then_adhere` に対応します。接線モデルは `"mindlin"`、
-静止判定は `kinetic_scope = "total"` を使い、転がり抵抗・checkpoint は省略します。付着は `constant` だけです。
+静止判定は `kinetic_scope = "total"` を使い、転がり抵抗は省略します。付着は `constant` だけです。
 `[vibration]` は `settle` と明示配置で真球と同じく使えます。
 設定例は [非球形剛体](../guide/rigid-clumps.md) にあります。
 level-set 剛体（実測表面の距離場で接触する剛体）は同じキーで指定し、制約も clump と同じです
@@ -293,6 +293,7 @@ level-set 剛体（`GRAINLS1` の形状ファイル）のときだけ指定で�
 | `interval` | 整数 | step | 終了時のみ | 途中で保存する間隔（1 以上）。`file` が必要です |
 | `restart` | 文字列（パス） | — | 新規計算 | 読み込む既存の checkpoint |
 
-`checkpoint.file` は CSV や JSON の出力先と別のパスにします。
+`checkpoint.file` は CSV や JSON の出力先、剛体の形状ファイルと別のパスにします。
+この節は真球・球集合・level-set 剛体で共通です。
 再開できる変更の範囲は [出力ファイル](output.md#checkpoint) と
 [堆積配置の作成](../guide/packing.md#途中から再開する) を参照してください。

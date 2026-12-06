@@ -51,13 +51,13 @@ def _physics(config: dict[str, Any]) -> dict[str, Any]:
 
 
 def _checkpoint_step(path: Path) -> int:
-    """Read only native v4 metadata; the solver verifies the full checksum/state."""
+    """Read the native header; the solver verifies the full checksum and state."""
     with path.open("rb") as stream:
         header = stream.read(16)
-        if len(header) != 16 or header[:12].rstrip(b" ") != b"PEM3DCK0004":
-            raise ValueError(f"{path}: expected a native GRAIN v4 checkpoint")
+        if len(header) != 16 or header[:12].rstrip(b" ") not in (b"PEM3DCK0004", b"GRAINRCK0001"):
+            raise ValueError(f"{path}: expected a native GRAIN checkpoint")
         length = struct.unpack("=i", header[12:])[0]
-        if not 0 < length <= 1024 * 1024 or path.stat().st_size < 16 + length + 16:
+        if length <= 0 or path.stat().st_size < 16 + length + 16:
             raise ValueError(f"{path}: truncated or incompatible checkpoint header")
         stream.seek(length, 1)
         step = struct.unpack("=q", stream.read(8))[0]
@@ -102,10 +102,7 @@ class Adapter:
         updates = {f"output.{key}": f"../work/{value}" for key, value in OUTPUTS.items()}
         if "snapshot_prefix" in output or "snapshot_interval" in output:
             updates["output.snapshot_prefix"] = "../work/snapshots/snapshot-"
-        particles = config.get("particles", {})
-        # Rigid clumps have no checkpoint format yet and reject [checkpoint].
-        if "shape_file" not in particles and "shape_files" not in particles:
-            updates["checkpoint.file"] = "../work/checkpoint.bin"
+        updates["checkpoint.file"] = "../work/checkpoint.bin"
         written = [INPUT]
         restart = config.get("checkpoint", {}).get("restart")
         if restart:
@@ -205,9 +202,6 @@ class Adapter:
         current = _config(run_dir)
         if _physics(original) != _physics(current):
             raise ValueError("continuation may change run.steps and output/checkpoint settings only; keep physics, seed and dt unchanged")
-        particles = original.get("particles", {})
-        if "shape_file" in particles or "shape_files" in particles:
-            raise ValueError("rigid clumps have no checkpoint; continue by running again with more run.steps")
         source = src_run / "work/checkpoint.bin"
         if not source.is_file():
             raise ValueError(f"{src_run}: no GRAIN checkpoint in work/checkpoint.bin")

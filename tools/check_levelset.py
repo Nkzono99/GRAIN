@@ -260,6 +260,22 @@ diagnostics_file="diagnostics.csv"
             for f in outputs:
                 self.assertEqual(results[name][f], results["lists-0"][f], f"{name} {f}")
 
+    def test_checkpoint_preserves_contact_patches(self):
+        shapes = ["sphere.levelset"]
+        case = dict(positions="[[0.0,0.0,0.998]]", velocities="[[0.05,0.0,-0.03]]",
+                    omega="[[0.1,0.0,0.4]]", dt=1e-5, domain="floor_offset=0.0",
+                    material=MATERIAL.format(young=1e5, e=0.5, mu=0.5))
+        checkpoint = '[checkpoint]\nfile="state.bin"\ninterval=10\n'
+        self.run_case("restart-full", shapes, steps=160, extra=checkpoint, **case)
+        self.run_case("restart-partial", shapes, steps=73, extra=checkpoint, **case)
+        rows = (self.root / "restart-partial/contacts.csv").read_text().splitlines()
+        self.assertGreater(len(rows), 1, "split while a contact patch is active")
+        self.run_case("restart-continued", shapes, steps=160,
+                      extra=checkpoint + 'restart="../restart-partial/state.bin"\n', **case)
+        for artifact in ("particles.csv", "contacts.csv", "summary.json", "state.bin"):
+            self.assertEqual((self.root / "restart-full" / artifact).read_bytes(),
+                             (self.root / "restart-continued" / artifact).read_bytes(), artifact)
+
     # --- rejected settings ---
     def test_rejections(self):
         pair = dict(positions="[[0.0,0.0,3.0],[3.0,0.0,3.0]]", velocities="[[0.0,0.0,0.0],[0.0,0.0,0.0]]",
@@ -281,9 +297,6 @@ diagnostics_file="diagnostics.csv"
         out = self.run_case("ls-skin", ["sphere.levelset"], success=False, extra="[levelset]\nlist_skin=-0.01",
                             **one)
         self.assertIn("zero or positive", out)
-        out = self.run_case("ls-restart", ["sphere.levelset"], success=False,
-                            extra='[checkpoint]\nfile="checkpoint.bin"', **one)
-        self.assertIn("checkpoints", out)
         data = (self.root / "sphere.levelset").read_bytes()
         (self.root / "short.levelset").write_bytes(data[:len(data) // 2])
         out = self.run_case("short", ["short.levelset"], success=False, **one)

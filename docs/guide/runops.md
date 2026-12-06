@@ -95,6 +95,7 @@ runo new --from RUN_ID --continue --set run.steps=9000000 --why '同じ条件で
 
 checkpoint を新しい run の `input/restart.bin` にコピーし、元のパス・step・SHA-256 を `restart_source.json` に記録します。
 元の run を移動・削除しても再開できます。`run.steps` は通算の上限で、checkpoint の step より大きくします。
+球集合・level-set 剛体では、新しい run からも元と同じ形状ファイルを参照できるようにします。
 物理条件・seed・`dt` を変えた再開は拒否します。
 
 `runo tidy` の保持対象は最終状態、診断、checkpoint、ログです。
