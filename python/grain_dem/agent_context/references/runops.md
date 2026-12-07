@@ -55,3 +55,5 @@ is an upper-limit estimate, not a prediction of convergence time.
 It remains restartable if the original run moves or its work directory is purged.
 The adapter rejects physics/seed/dt changes and a limit not exceeding the checkpoint step.
 Checkpoint integrity and exact compatibility are ultimately checked by the solver.
+For requeued or resubmitted jobs, set `checkpoint.resume = "auto"` in the case TOML: the adapter always sets
+`checkpoint.file = "../work/checkpoint.bin"` and the job prelude keeps `work/`, so a rerun continues from it.

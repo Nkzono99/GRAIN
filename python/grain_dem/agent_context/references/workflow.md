@@ -27,6 +27,7 @@ are based on the file's directory. Outside runops, create output subdirectories 
 | `vibration.amplitude`, `frequency_hz`, `start_time` | Box translation vector [m], frequency [Hz], start [s] |
 | `vibration.cycles`, `ramp_cycles` | Total cycles, quintic ramp cycles at each end; cycles ≥ 2*ramp_cycles |
 | `checkpoint.file`, `interval`, `restart` | Native checkpoint path, step interval, input checkpoint |
+| `checkpoint.resume` | "off" (default) or "auto": a rerun continues from an existing `checkpoint.file` |
 
 Generation requires xy periodicity, a horizontal floor and downward gravity. Each periodic length must
 exceed four maximum radii (plus JKR separation margin). Vibration is unavailable in rain mode.
@@ -50,6 +51,10 @@ Only the native checkpoint supports continuation. It is tied to the same build e
 all physical/deposition settings. Only cumulative `run.steps`, output and checkpoint settings may change.
 The solver checks the stored settings, checksum and state on restart. A converged checkpoint remains
 converged; extending its time limit does not start a new vibration protocol.
+With `resume = "auto"`, rerunning the same input in the same directory (a requeued job) continues
+from its own `checkpoint.file`, ahead of `restart`; diagnostics keep the rows up to that step,
+so outputs match an uninterrupted run. A missing file starts as configured; a corrupt or
+mismatching one stops the run and is left in place.
 
 For analysis from a run directory:
 

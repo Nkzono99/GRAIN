@@ -98,8 +98,10 @@ JKR では、幾何学的に離れていても過去に接触してまだ破断�
 | `box_vx_m_s`, `box_vy_m_s`, `box_vz_m_s` | 箱の速度 [m/s] |
 | `box_ax_m_s2`, `box_ay_m_s2`, `box_az_m_s2` | 箱の加速度 [m/s²] |
 
-振動がなければ箱の列はすべて 0 です。再開すると診断 CSV は新しく書き直すので、
-元の時系列を残す場合は出力先を変えてください。
+振動がなければ箱の列はすべて 0 です。`checkpoint.restart` で再開すると診断 CSV は新しく書き直す
+（再開した step より後の行だけになる）ので、元の時系列を残す場合は出力先を変えてください。
+`checkpoint.resume = "auto"` で自分の checkpoint から続けた場合は、既存の行を残して追記します
+（[同じ出力先での自動再開](#同じ出力先での自動再開)）。
 
 ## snapshot
 
@@ -149,6 +151,26 @@ v2 の末尾に粒子の電荷 [C]（float64 × n）が続きます。`Packing.c
 - コンパイラ、実数・整数の ABI、checkpoint の版が異なる再開には対応しません。
   姿勢を含まない旧版 v3 からの再開は拒否します（初期入力から計算し直してください）。
 - 収束済みの checkpoint を再開すると、その収束状態をそのまま出力します。
+
+### 同じ出力先での自動再開
+
+`checkpoint.resume = "auto"`（[入力](input.md#checkpoint)）で `checkpoint.file` から続けると、
+各出力は途中で止まらずに計算した場合と同じ内容になります。
+標準出力には `Resuming from <checkpoint.file> at step <N>` と書きます。
+
+| 出力 | 再開時の扱い |
+|---|---|
+| checkpoint | 従来どおり `interval` ごとと終了時に、一時ファイル `<file>.tmp` からの rename で置き換えます。止まったときに残った `.tmp` は読みません |
+| `diagnostics.csv` | 見出しと checkpoint の step までの行を残し、その後に追記します。止まる前に checkpoint より後に書いた行と途中で切れた行は除きます。見出しが今回の入力と合わなければエラーです |
+| snapshot | checkpoint より後の step は書き直します。それまでのファイルはそのまま使います |
+| 最終状態の CSV と `summary.json` | 終了時に書き直します |
+
+- checkpoint を書く直前に診断 CSV を flush するので、プロセスが止められても checkpoint の step までの行はそろいます。
+  ノードの障害で書き込み前のデータが失われた場合は、行が欠けることがあります。
+- checkpoint が読めない、壊れている、入力と合わない場合はエラーで止まり、checkpoint も他の出力も変えません。
+  最初から計算し直すには、checkpoint を別の場所に移します。
+- 終了済みの run を再実行すると、最終の checkpoint から計算を進めずに同じ出力を書き直します。
+  `run.steps` を増やすと、同じ出力先のまま延長できます。
 
 ## 解析・BEACH 出力の生成物
 

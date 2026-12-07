@@ -25,6 +25,7 @@ Read [workflow and inputs](../../references/workflow.md) for paths, units and re
 - For runops setup and local Fortran builds, use the [runops reference](../../references/runops.md).
 - Continue a run using a copied checkpoint, unchanged physics/seed/dt, and a larger cumulative
   `run.steps`. A new forcing history or different seed requires a new simulation.
+- For long jobs that may be requeued, set `checkpoint.interval` and `checkpoint.resume = "auto"`.
 
 Leave a complete parameter file and record purpose, units, seed, stopping scope and resource estimate.
 Use runops's own skills for submission, status and housekeeping within the user's authorization.

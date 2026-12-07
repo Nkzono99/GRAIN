@@ -43,6 +43,10 @@ module grain_config
     character(len=:), allocatable :: diagnostics_file, summary_file
     character(len=:), allocatable :: checkpoint_file, restart_file, signature, snapshot_prefix
     integer :: checkpoint_interval = 0, snapshot_interval = 0
+    ! checkpoint.resume: "off" or "auto". read_config sets resuming when "auto" finds
+    ! checkpoint.file; restart_file then names that file.
+    character(len=4) :: resume = 'off'
+    logical :: resuming = .false.
   end type config_t
 
 contains
@@ -85,6 +89,12 @@ contains
     call resolve_path(filename,config%summary_file)
     call resolve_path(filename,config%checkpoint_file)
     call resolve_path(filename,config%restart_file)
+    ! A rerun with resume="auto" continues from the run's own checkpoint when one
+    ! exists. The restart reader validates it, so a bad file stops the run.
+    if (config%resume == 'auto') then
+      inquire(file=config%checkpoint_file, exist=config%resuming)
+      if (config%resuming) config%restart_file = config%checkpoint_file
+    end if
     call resolve_path(filename,config%snapshot_prefix)
     call resolve_path(filename,config%shape_file)
     do i=1,size(config%shape_files)
@@ -119,6 +129,7 @@ contains
     type(config_t), intent(out) :: config
     character(len=:), allocatable, intent(out) :: error
     type(toml_table), pointer :: section
+    character(len=:), allocatable :: resume
     integer(i64) :: steps
     integer :: stat, n, i
 
@@ -305,13 +316,29 @@ contains
     if (table%has_key('checkpoint')) then
       call get_section(table,'checkpoint',section,error)
       if (allocated(error)) return
-      call check_keys(section,[character(len=16) :: 'file','interval','restart'],'checkpoint.',error)
+      call check_keys(section,[character(len=16) :: 'file','interval','restart','resume'],'checkpoint.',error)
       call read_path(section,'file',config%checkpoint_file,error)
       call read_path(section,'restart',config%restart_file,error)
       if (section%has_key('interval')) call read_integer(section,'interval',config%checkpoint_interval,1,error)
       if (config%checkpoint_interval > 0 .and. len(config%checkpoint_file) == 0) &
         error = 'checkpoint.interval requires checkpoint.file.'
       if (allocated(error)) return
+      if (section%has_key('resume')) then
+        call get_value(section,'resume',resume,stat=stat)
+        if (stat /= 0 .or. .not. allocated(resume)) then
+          error = 'checkpoint.resume must be "off" or "auto".'
+          return
+        end if
+        if (resume /= 'off' .and. resume /= 'auto') then
+          error = 'checkpoint.resume must be "off" or "auto".'
+          return
+        end if
+        config%resume = resume
+      end if
+      if (config%resume == 'auto' .and. len(config%checkpoint_file) == 0) then
+        error = 'checkpoint.resume = "auto" requires checkpoint.file (the checkpoint to continue from).'
+        return
+      end if
       if (len(config%checkpoint_file) > 0) then
         if (config%checkpoint_file == config%particles_file .or. config%checkpoint_file == config%contacts_file .or. &
             config%checkpoint_file == config%diagnostics_file .or. config%checkpoint_file == config%summary_file) &

@@ -138,6 +138,18 @@ program test_config
   call reject(valid//'[vibration]'//nl//'amplitude=[0,0,0]'//nl//'frequency_hz=100'//nl// &
     'start_time=-1','start_time')
 
+  call parse_config(valid, config, error)
+  call success()
+  call check(config%resume == 'off' .and. .not. config%resuming, 'checkpoint.resume defaults to off')
+  call parse_config(valid//'[checkpoint]'//nl//'file = "state.bin"'//nl//'resume = "auto"', config, error)
+  call success()
+  call check(config%resume == 'auto', 'checkpoint.resume = "auto"')
+  call check(.not. config%resuming, 'only read_config looks for the checkpoint file')
+  call reject(valid//'[checkpoint]'//nl//'resume = "auto"', 'requires checkpoint.file')
+  call reject(valid//'[checkpoint]'//nl//'restart = "old.bin"'//nl//'resume = "auto"', 'requires checkpoint.file')
+  call reject(valid//'[checkpoint]'//nl//'file = "state.bin"'//nl//'resume = "required"', 'checkpoint.resume')
+  call reject(valid//'[checkpoint]'//nl//'file = "state.bin"'//nl//'resume = true', 'checkpoint.resume')
+
   call read_config('examples/free_fall.toml', config, error)
   call success()
   call check(config%particles_file == 'examples/particles.csv', 'paths relative to input file')

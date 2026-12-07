@@ -292,8 +292,15 @@ level-set 剛体（`GRAINLS1` の形状ファイル）のときだけ指定で�
 | `file` | 文字列（パス） | — | 保存しない | checkpoint の保存先 |
 | `interval` | 整数 | step | 終了時のみ | 途中で保存する間隔（1 以上）。`file` が必要です |
 | `restart` | 文字列（パス） | — | 新規計算 | 読み込む既存の checkpoint |
+| `resume` | 文字列 | — | `"off"` | `"off"` または `"auto"`。`"auto"` は `file` が既にあればそこから続けます。`file` が必要です |
 
 `checkpoint.file` は CSV や JSON の出力先、剛体の形状ファイルと別のパスにします。
 この節は真球・球集合・level-set 剛体で共通です。
+
+`resume = "auto"` は、同じ入力で同じ出力先に再実行したときに、その run 自身の checkpoint から続けるための設定です
+（ジョブの再投入、Slurm の requeue）。起動時に `file` があれば、`restart` より優先してそこから再開します。
+なければ `"off"` と同じで、`restart` があればそこから、なければ step 0 から計算します。
+`file` があっても読めない・壊れている・入力と合わない場合は、計算せずにエラーで止まり、ファイルはそのまま残ります。
+途中で止まっても続けられるように、`interval` も指定します。
 再開できる変更の範囲は [出力ファイル](output.md#checkpoint) と
 [堆積配置の作成](../guide/packing.md#途中から再開する) を参照してください。

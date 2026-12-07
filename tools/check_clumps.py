@@ -127,6 +127,16 @@ interval=5
         changed_shape = shape.replace("1 0.2 0.5 0.5 1", "2 0.2 0.5 0.5 1")
         error = self.run_case("changed", changed_shape, steps=50, material=restart, success=False, **options)
         self.assertIn("Restart shape contents differ", error)
+        # With resume="auto", rerunning the stopped run in place continues from its own checkpoint.
+        config = self.root / "partial/grain.toml"
+        config.write_text(config.read_text().replace("steps=23", "steps=50")
+                          .replace("interval=5\n", 'interval=5\nresume="auto"\n'))
+        result = subprocess.run([EXE, config], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Resuming from", result.stdout)
+        for artifact in ("particles.csv", "particles.csv.beads.csv", "contacts.csv", "summary.json", "state.bin"):
+            self.assertEqual((self.root / "full" / artifact).read_bytes(),
+                             (self.root / "partial" / artifact).read_bytes(), artifact)
 
     def test_pair_collision_conserves_total_momentum_and_torque(self):
         shape = "GRAINCLUMP1\n2\n1 0.2 0.5 0.5 1\n0.5 0 -0.3 0.25\n-0.5 0 0.3 0.25\n"

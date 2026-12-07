@@ -261,6 +261,83 @@ file = "state.bin"
         self.config.write_text(source + '\n[checkpoint]\nrestart="state.bin"\n')
         self.assertIn("corrupt", self.invoke(self.config, success=False).stderr)
 
+    def test_auto_resume_continues_own_checkpoint(self):
+        # A requeued job reruns its unchanged input in the same directory.
+        source = (EXAMPLE.parent / "periodic_floor.toml").read_text().replace("steps = 1000", "steps = 4000")
+        source = source.replace('[material]', 'orientations=[[0.5,0.5,0.5,0.5],[0,0,1,0]]\n'
+                                             'angular_velocities=[[1,2,3],[-3,-2,-1]]\n[material]')
+        source += '\n[rolling]\nfriction=0.1\n[adhesion]\npull_off_force=1.7e-7\n'
+        source = source.replace('normal = "hertz"', 'normal = "hertz"\ntangential = "mdr"')
+        source = source.replace('contacts_file = "contacts.csv"', 'contacts_file = "contacts.csv"\n'
+                                'summary_file = "summary.json"\ndiagnostics_file = "diagnostics.csv"\n'
+                                'snapshot_prefix = "snapshot-"\nsnapshot_interval = 1000')
+        source += '\n[checkpoint]\nfile = "checkpoint.bin"\ninterval = 1000\n'
+        auto = source + 'resume = "auto"\n'
+        names = ["particles.csv", "contacts.csv", "summary.json", "checkpoint.bin",
+                 *("snapshot-%012d.bin" % step for step in (2000, 3000, 4000))]
+
+        def run(name, text, success=True):
+            directory = self.root / name
+            directory.mkdir(exist_ok=True)
+            (directory / "input.toml").write_text(text)
+            return directory, self.invoke(directory / "input.toml", success=success)
+
+        def assert_outputs(directory, diagnostics):
+            for name in names:
+                self.assertEqual((directory / name).read_bytes(), expected[name], name)
+            self.assertEqual((directory / "diagnostics.csv").read_text(), diagnostics)
+
+        # The default "off" runs from step 0 as before; "auto" without a checkpoint does the same.
+        reference, _ = run("reference", source)
+        expected = {name: (reference / name).read_bytes() for name in names}
+        rows = (reference / "diagnostics.csv").read_text().splitlines(keepends=True)
+        self.assertEqual([int(row.split(",")[0]) for row in rows[1:]], [1000, 2000, 3000, 4000])
+        fresh, result = run("fresh", auto)
+        self.assertNotIn("Resuming", result.stdout)
+        assert_outputs(fresh, "".join(rows))
+
+        # A continuation of a parent run stopped after its checkpoint at step 2000, leaving
+        # a row past the checkpoint, a row cut short and a half-written checkpoint.
+        run("parent", source.replace("steps = 4000", "steps = 1000"))
+        continued = auto + 'restart = "../parent/checkpoint.bin"\n'
+        child, result = run("child", continued.replace("steps = 4000", "steps = 2000"))
+        self.assertNotIn("Resuming", result.stdout)
+        self.assertGreater(len((child / "contacts.csv").read_text().splitlines()), 1, "stop during contact")
+        with (child / "diagnostics.csv").open("a") as stream:
+            stream.write(rows[3] + rows[4][:40])
+        (child / "checkpoint.bin.tmp").write_bytes(b"partial")
+        (child / "snapshot-000000003000.bin").write_bytes(b"partial")
+        for name in ("particles.csv", "contacts.csv", "summary.json"):
+            (child / name).unlink()
+
+        # The rerun continues from its own checkpoint, not the parent's, and ends as one run would.
+        # Its diagnostics start after the parent's step, as with an explicit restart.
+        _, result = run("child", continued)
+        self.assertIn("Resuming from", result.stdout)
+        self.assertIn("at step 2000", result.stdout)
+        assert_outputs(child, rows[0] + "".join(rows[2:]))
+        _, result = run("child", continued)
+        self.assertIn("at step 4000", result.stdout)
+        assert_outputs(child, rows[0] + "".join(rows[2:]))
+
+        # An own checkpoint that does not fit the input stops the run and stays unchanged.
+        state = (child / "checkpoint.bin").read_bytes()
+        _, result = run("child", continued.replace("1.7e-7", "1.8e-7"), success=False)
+        self.assertIn('checkpoint.resume = "auto"', result.stderr)
+        self.assertIn("settings differ", result.stderr)
+        self.assertEqual((child / "checkpoint.bin").read_bytes(), state)
+        corrupt = bytearray(state)
+        corrupt[len(corrupt)//2] ^= 1
+        (child / "checkpoint.bin").write_bytes(corrupt)
+        _, result = run("child", continued, success=False)
+        self.assertIn("corrupt", result.stderr)
+        self.assertEqual((child / "checkpoint.bin").read_bytes(), corrupt)
+
+        # "off" ignores the run's own checkpoint and restarts from checkpoint.restart as before.
+        _, result = run("child", continued.replace('resume = "auto"', 'resume = "off"'))
+        self.assertNotIn("Resuming", result.stdout)
+        assert_outputs(child, rows[0] + "".join(rows[2:]))
+
     def test_deposition_convergence_and_adhesion_switch(self):
         source = (EXAMPLE.parent / "lunar80.toml").read_text()
         source = source[:source.index("[checkpoint]")]

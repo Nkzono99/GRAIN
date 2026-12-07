@@ -98,6 +98,11 @@ checkpoint を新しい run の `input/restart.bin` にコピーし、元のパ�
 球集合・level-set 剛体では、新しい run からも元と同じ形状ファイルを参照できるようにします。
 物理条件・seed・`dt` を変えた再開は拒否します。
 
+job の再実行（Slurm の requeue や、`runo retry` の後の再投入）で途中から続けるには、case の TOML に
+`[checkpoint] resume = "auto"` を書きます。adapter は `checkpoint.file` を常に `../work/checkpoint.bin` にし、
+job の前処理は `work/` を消さないので、再実行した job はその checkpoint から続けます。
+`--continue` で作った run でも、自分の checkpoint ができた後は `input/restart.bin` よりそちらを優先します。
+
 `runo tidy` の保持対象は最終状態、診断、checkpoint、ログです。
 snapshot を使う解析や動画は、整理する前に作って保存してください。
 
