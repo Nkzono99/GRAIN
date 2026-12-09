@@ -16,7 +16,8 @@
 `auto` の対応は SysA → `camphor`、SysB／SysCL → `laurel`、SysC → `cinnamon`、SysG → `gardenia` です。
 
 - プロファイルは Slurm の Sys module を切り替えません。先に実行先の Sys module を選んでください。
-- GRAIN は直列の CPU プログラムなので、MPI・OpenMP・GPU のライブラリは不要です。
+- fpm がコンパイラの OpenMP ランタイムをリンクします。スレッド数は `OMP_NUM_THREADS` で指定します。
+  直接実行時の既定は 1 です。MPI はネイティブの `MPI=1` ビルドで有効にします。
 - 浮動小数点の精度を変える fast-math は使いません。
 - `native` と Intel の最適化ビルドは、実行するのと同じ種類の CPU でビルドします。
   wheel の platform tag は AVX2 などの命令セットまでは区別しません。
@@ -58,6 +59,7 @@ pip の隔離ビルドでは fpm も build dependency として入ります。�
 | 変数 | 内容 |
 |---|---|
 | `FPM_FC` | コンパイラ。Modules が設定する `FC` ではなくプロファイルのコンパイラが既定 |
+| `MPI` | `1` で [MPI ビルド](../docs/guide/mpi.md)。既定は `0` |
 | `FFLAGS`, `LDFLAGS` | 追加のフラグ。`FPM_FFLAGS`, `FPM_LDFLAGS` がさらに優先 |
 | `PROFILE`（`FPM_PROFILE`） | `release` か `debug`。`test` だけ既定が `debug`。debug ではプロファイルの最適化を加えない（明示した `FFLAGS` は使う） |
 | `USE_MODULES` | `0` で module の操作を省く。事前にコンパイラの環境を用意する場合に使う |

@@ -16,10 +16,10 @@ pip-install:
 
 help:
 	@echo 'make [build|run|test|install] INSTALL_PROFILE=auto|generic|native|camphor|laurel|cinnamon|gardenia'
-	@echo 'make run ARGS="-- examples/free_fall.toml"; make test PROFILE=release'
+	@echo 'make run ARGS="-- examples/free_fall.toml"; make test PROFILE=release; make build MPI=1'
 	@echo 'make install PREFIX=/path/to/prefix; make pip-install; make test-python'
 
 # Export command-line overrides to the shared build entry point without imposing
 # make built-ins such as FC=f77 or release flags on a debug test.
-override_variables := FFLAGS LDFLAGS FPM FPM_FC FPM_FFLAGS FPM_LDFLAGS PROFILE FPM_PROFILE USE_MODULES MODULES_TO_LOAD GRAIN_CPU_FLAGS
+override_variables := FFLAGS LDFLAGS FPM FPM_FC FPM_FFLAGS FPM_LDFLAGS PROFILE FPM_PROFILE USE_MODULES MODULES_TO_LOAD GRAIN_CPU_FLAGS MPI
 $(foreach variable,$(override_variables),$(if $(filter command line,$(origin $(variable))),$(eval export $(variable))))

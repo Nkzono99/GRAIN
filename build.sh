@@ -60,6 +60,19 @@ fi
 compiler="${FPM_FC:-${GRAIN_DEFAULT_FC}}"
 flags="${FPM_FFLAGS-${FFLAGS}}"
 link_flags="${FPM_LDFLAGS-${LDFLAGS:-}}"
+case "${MPI:-0}" in
+  0) ;;
+  1)
+    if [[ -z "${FPM_FC:-}" ]]; then
+      case "$GRAIN_DEFAULT_FC" in
+        ifx) compiler=mpiifx ;;
+        *) compiler=mpifort ;;
+      esac
+    fi
+    flags="${flags:+$flags }-DGRAIN_MPI"
+    ;;
+  *) echo 'MPI must be 0 or 1.' >&2; exit 2 ;;
+esac
 command -v "${FPM:-fpm}" >/dev/null || { echo "fpm is required" >&2; exit 2; }
 command -v "$compiler" >/dev/null || { echo "Fortran compiler not found: $compiler" >&2; exit 2; }
 cmd=("${FPM:-fpm}" "$action" --compiler "$compiler" --profile "$FPM_PROFILE")
@@ -68,5 +81,5 @@ cmd=("${FPM:-fpm}" "$action" --compiler "$compiler" --profile "$FPM_PROFILE")
 [[ "$action" != install ]] || cmd+=(--prefix "${PREFIX:-${HOME}/.local}")
 printf '[GRAIN] environment=%s compiler=%s profile=%s flags=%s\n' "$profile" "$compiler" "$FPM_PROFILE" "$flags"
 # Prevent fpm's own OpenMP affinity from pinning every compiler/test to one CPU.
-export OMP_PROC_BIND=false
+export OMP_PROC_BIND="${OMP_PROC_BIND:-false}"
 exec "${cmd[@]}" "$@"

@@ -8,7 +8,7 @@ version = "0.3.0"
 description = "GRAIN: Granular Regolith Assembly and Interaction Numerics"
 requires-python = ">=3.11"
 dependencies = ["numpy>=1.24"]
-license = "MPL-2.0 AND MIT AND LicenseRef-NIST-Data"
+license = "MPL-2.0 AND MIT AND Apache-2.0 AND LicenseRef-NIST-Data"
 license-files = ["LICENSE", "LICENSES/*.txt", "NOTICE"]
 
 [project.optional-dependencies]

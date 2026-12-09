@@ -6,6 +6,7 @@ module grain_integrator
   use grain_domain, only: domain_t, wrap_particles
   use grain_contacts, only: contacts_t
   use grain_contact_force, only: contact_model_t, update_forces
+  use grain_parallel, only: worker_count
   implicit none
   private
   public :: kick, drift, step_gravity, step_dem
@@ -27,12 +28,21 @@ contains
   subroutine drift(particles, dt)
     type(particles_t), intent(inout) :: particles
     real(dp), intent(in) :: dt
-    integer :: i
+    integer :: i, workers
 
     particles%position = particles%position + dt * particles%velocity
-    do i = 1, size(particles%id)
-      call advance_orientation(particles%orientation(:,i),particles%omega(:,i),dt)
-    end do
+    workers = worker_count(size(particles%id), 1024)
+    if (workers > 1) then
+      !$omp parallel do default(none) num_threads(workers) schedule(static) shared(particles, dt)
+      do i = 1, size(particles%id)
+        call advance_orientation(particles%orientation(:,i),particles%omega(:,i),dt)
+      end do
+      !$omp end parallel do
+    else
+      do i = 1, size(particles%id)
+        call advance_orientation(particles%orientation(:,i),particles%omega(:,i),dt)
+      end do
+    end if
   end subroutine drift
 
   ! Kick-drift-kick (velocity Verlet). Returned velocities are at the same
@@ -81,6 +91,6 @@ contains
     particles%velocity = vhalf
     particles%omega = whalf
     call kick(particles, 0.5_dp * dt)
-    call update_forces(particles, domain, model, contacts, 0.0_dp, error)
+    call update_forces(particles, domain, model, contacts, 0.0_dp, error, reuse_geometry=.true.)
   end subroutine step_dem
 end module grain_integrator

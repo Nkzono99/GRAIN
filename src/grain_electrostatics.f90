@@ -4,10 +4,11 @@
 ! particle centres and the field at contact points. Charges are treated as
 ! point charges at the centres (uniformly charged spheres, no polarization).
 module grain_electrostatics
-  use grain_kinds, only: dp, pi
+  use grain_kinds, only: dp, i64, pi
   use grain_particles, only: particles_t
   use grain_domain, only: domain_t, minimum_image
   use grain_cells, only: cells_t, build_cells, neighbor_cells
+  use grain_parallel, only: worker_count
   implicit none
   private
   public :: coulomb_cutoff, add_coulomb_forces, build_field_cells, local_contact_field
@@ -15,6 +16,13 @@ module grain_electrostatics
   real(dp), parameter :: eps0 = 8.8541878128e-12_dp
   ! Default cutoff in units of the largest radius (the paper's choice).
   real(dp), parameter :: default_cutoff_radii = 5.0_dp
+  ! Bound the scratch space even when the cutoff includes almost every pair.
+  integer, parameter :: pair_budget = 1048576, pairs_per_particle = 64
+
+  type :: coulomb_pair_t
+    real(dp) :: force(3)
+    integer :: i, j
+  end type coulomb_pair_t
 
 contains
 
@@ -53,35 +61,98 @@ contains
     real(dp), intent(in) :: cutoff
     character(len=:), allocatable, intent(out) :: error
     type(cells_t) :: cells
-    real(dp) :: separation(3), r2, force(3), k
-    integer :: i, j, c, nneighbors, neighbors(27), shift(3)
-    integer(kind(particles%image)) :: key(3)
+    real(dp), parameter :: k = 1.0_dp/(4.0_dp*pi*eps0)
+    real(dp) :: cutoff_squared
+    integer :: n, charged, workers, ignored_count
 
     if (.not. allocated(particles%charge)) return
-    if (all(particles%charge == 0.0_dp)) return
+    charged = count(particles%charge /= 0.0_dp)
+    if (charged == 0) return
     call build_field_cells(particles, domain, cutoff, cells, error)
     if (allocated(error)) return
-    k = 1.0_dp/(4.0_dp*pi*eps0)
-    do i = 1, size(particles%id)
-      if (particles%charge(i) == 0.0_dp) cycle
-      call neighbor_cells(cells, domain, i, neighbors, nneighbors)
-      do c = 1, nneighbors
-        j = cells%head(neighbors(c))
-        do while (j > 0)
-          if (j > i .and. particles%charge(j) /= 0.0_dp) then
-            call minimum_image(particles, domain, i, j, separation, shift, key)
-            r2 = dot_product(separation, separation)
-            if (r2 > 0.0_dp .and. r2 <= cutoff**2) then
-              ! separation points from i to j: the force on i is along -separation.
-              force = -k*particles%charge(i)*particles%charge(j)*separation/(r2*sqrt(r2))
-              particles%force(:, i) = particles%force(:, i) + force
-              particles%force(:, j) = particles%force(:, j) - force
+    cutoff_squared = cutoff**2
+    n = size(particles%id)
+    workers = worker_count(charged, 512)
+    if (workers == 1) then
+      call evaluate_rows(1, n, ignored_count)
+    else
+      call evaluate_parallel()
+    end if
+  contains
+    subroutine evaluate_parallel()
+      type(coulomb_pair_t), allocatable :: pairs(:,:)
+      integer :: last(0:workers), counts(workers), capacity, block, pair
+
+      capacity = int(min(int(pair_budget/workers, i64), int(pairs_per_particle, i64)*((n-1)/workers+1)))
+      allocate(pairs(capacity, workers))
+      do block = 0, workers
+        last(block) = int(int(n, i64)*block/workers)
+      end do
+      !$omp parallel do default(none) num_threads(workers) schedule(static) &
+      !$omp& shared(workers, last, pairs, counts, particles, domain, cells, cutoff_squared)
+      do block = 1, workers
+        call evaluate_rows(last(block-1)+1, last(block), counts(block), pairs(:, block))
+      end do
+      !$omp end parallel do
+
+      ! Replay in the serial traversal order so both bodies see identical sums.
+      ! An overfull block has written no forces and can be evaluated directly.
+      do block = 1, workers
+        if (counts(block) > capacity) then
+          call evaluate_rows(last(block-1)+1, last(block), counts(block))
+        else
+          do pair = 1, counts(block)
+            associate (entry => pairs(pair, block))
+              call apply_force(entry%i, entry%j, entry%force)
+            end associate
+          end do
+        end if
+      end do
+    end subroutine evaluate_parallel
+
+    subroutine evaluate_rows(first, last, used, pairs)
+      integer, intent(in) :: first, last
+      integer, intent(out) :: used
+      type(coulomb_pair_t), intent(out), optional :: pairs(:)
+      real(dp) :: separation(3), r2, force(3)
+      integer :: i, j, c, nneighbors, neighbors(27), shift(3)
+      integer(i64) :: key(3)
+
+      used = 0
+      do i = first, last
+        if (particles%charge(i) == 0.0_dp) cycle
+        call neighbor_cells(cells, domain, i, neighbors, nneighbors)
+        do c = 1, nneighbors
+          j = cells%head(neighbors(c))
+          do while (j > 0)
+            if (j > i .and. particles%charge(j) /= 0.0_dp) then
+              call minimum_image(particles, domain, i, j, separation, shift, key)
+              r2 = dot_product(separation, separation)
+              if (r2 > 0.0_dp .and. r2 <= cutoff_squared) then
+                ! Separation points from i to j. The force on i is along -separation.
+                force = -k*particles%charge(i)*particles%charge(j)*separation/(r2*sqrt(r2))
+                if (present(pairs)) then
+                  used = used+1
+                  if (used > size(pairs)) return
+                  pairs(used) = coulomb_pair_t(force, i, j)
+                else
+                  call apply_force(i, j, force)
+                end if
+              end if
             end if
-          end if
-          j = cells%next(j)
+            j = cells%next(j)
+          end do
         end do
       end do
-    end do
+    end subroutine evaluate_rows
+
+    subroutine apply_force(i, j, force)
+      integer, intent(in) :: i, j
+      real(dp), intent(in) :: force(3)
+
+      particles%force(:, i) = particles%force(:, i) + force
+      particles%force(:, j) = particles%force(:, j) - force
+    end subroutine apply_force
   end subroutine add_coulomb_forces
 
   ! Field at the contact point of i with j (j = 0: floor) along the contact

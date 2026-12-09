@@ -5,10 +5,10 @@ GRAIN をインストールし、例題を動かして出力を確かめるま�
 ## 必要なもの
 
 - Python 3.11 以上、Bash、Git
-- Fortran コンパイラ（gfortran または Intel ifx）
+- Fortran コンパイラ（gfortran または Intel ifx）と C++ コンパイラ（g++）
 - source から開発する場合は [fpm](https://fpm.fortran-lang.org/) 0.12 以上
 
-初回のビルドでは依存ライブラリ toml-f v0.5.1 を Git から取得するので、ネットワーク接続が必要です。
+初回のビルドでは toml-f v0.5.1 と接触帯電用の pcg-cpp-fortran-bind を Git から取得するため、ネットワーク接続が必要です。
 KUDPC ではビルドも計算もログインノードではなく計算ノードで行います（[開発ガイド](development.md#kudpc-で実行する)）。
 
 ## インストール

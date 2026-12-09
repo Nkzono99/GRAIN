@@ -58,9 +58,11 @@ runo new packing30 --set deposition.seed=42 --set vibration.amplitude.2=3.5e-6 \
 - `runo case new` は `grain init` と同じ 30 球の雛形を書きます。
 - `--set` は配列の添字を含む dotted key で入力を書き換え、凍結した `input/grain.toml` を作ります。
   job が実行するのは常に `<grain-sim> input/grain.toml` です。
-- GRAIN は直列計算です。case の `[job]` は `processes = 1, threads = 1, cores = 1` とし、
-  並列化は seed や条件を別 run に分けて行います。30 球は SysB の 1 コアで 7〜9 分だったので、walltime は 15 分程度から始めます。
-- 複数の Slurm task が同じ出力を上書きする構成は、実行時に検出して停止します。
+- case の `[job]` は `processes = 1` とします。粒子や接点の多い KUDPC 計算では `threads` と `cores` を同数にし、
+  `pre_commands = ["export OMP_NUM_THREADS=4"]` のように実行時のスレッド数も指定します。
+  30 球の例は SysB の 1 コアで 7〜9 分だったので、walltime は 15 分程度から始めます。
+- 真球の MPI 計算では [MPI ビルド](mpi.md)で作った実行ファイルを runtime に指定し、`processes` にランク数を設定します。
+  `pre_commands` に `"export GRAIN_MPI_RUN=1"` を加えます。`threads` と `cores` は 1 ランク当たりの指定です。
 
 ## 出力と成否
 

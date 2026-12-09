@@ -593,6 +593,7 @@ contains
     real(dp), intent(out) :: dq
     real(dp) :: alpha_ij, alpha_ji, n_ele, n_ij, n_ji, x
     integer :: k, row_i, col_i, row_j, col_j, a, b, pi_, pj, m
+    integer :: start_i, start_j, end_i, end_j
     dq = 0.0_dp
     if (area <= 0.0_dp) return
     call repelled_probabilities(model%transfer_probability, model%carrier_charge, field, &
@@ -605,10 +606,19 @@ contains
     n_ji = 0.0_dp
     m = 4
     do a = 0, k-1
-      do b = 0, k-1
+      start_i = (row_i+a-1)*i%n_phi
+      start_j = (row_j+a-1)*j%n_phi
+      end_i = start_i+i%n_phi
+      end_j = start_j+j%n_phi
+      pi_ = start_i+col_i-1
+      pj = start_j+col_j-1
+      do b = 1, k
         m = m+1
-        pi_ = (row_i+a-1)*i%n_phi+modulo(col_i+b-1, i%n_phi)+1
-        pj = (row_j+a-1)*j%n_phi+modulo(col_j+b-1, j%n_phi)+1
+        ! Walk each row in contact order, wrapping at the azimuthal seam.
+        if (pi_ == end_i) pi_ = start_i
+        if (pj == end_j) pj = start_j
+        pi_ = pi_+1
+        pj = pj+1
         if (i%kind(pi_) == patch_donor .and. j%kind(pj) == patch_acceptor) then
           x = binomial_draw(n_ele, alpha_ij*i%remaining(pi_)*j%remaining(pj)/n_ele**2, uniforms(m))
           x = min(x, i%remaining(pi_), j%remaining(pj))
@@ -632,8 +642,9 @@ contains
   ! rounded normal approximation clipped to [0, trials]. Cost is bounded.
   pure function binomial_draw(trials, p, uniform) result(x)
     real(dp), intent(in) :: trials, p, uniform
-    real(dp) :: x, q, u, r, s, a, sd, limit
-    integer :: k
+    real(dp) :: x, q, u, r, sd, mean, boundary_distance
+    real(dp), parameter :: cdf_tolerance = 1.0e-10_dp
+    integer, parameter :: power_limit = 32
     if (trials < 1.0_dp .or. p <= 0.0_dp) then
       x = 0.0_dp
       return
@@ -644,31 +655,59 @@ contains
     end if
     q = min(p, 1.0_dp-p)
     u = min(max(uniform, 0.0_dp), 1.0_dp-epsilon(1.0_dp))
-    if (trials*q < 30.0_dp) then
+    mean = trials*q
+    if (mean < 30.0_dp) then
       if (q < 1.0e-3_dp) then
         r = exp(trials*(-q*(1.0_dp+q*(0.5_dp+q*(1.0_dp/3.0_dp+0.25_dp*q)))))
+      else if (trials <= real(power_limit, dp) .and. trials <= aint(trials)) then
+        r = (1.0_dp-q)**int(trials)
+        call invert_binomial(trials, q, u, r, x, boundary_distance)
+        ! Check the neighboring CDF boundaries with a margin well above
+        ! roundoff over 32 terms. Use the exp/log result near a boundary to
+        ! keep the same draw even when the powers round differently.
+        if (boundary_distance > cdf_tolerance) then
+          if (p > 0.5_dp) x = trials-x
+          return
+        end if
+        r = exp(trials*log(1.0_dp-q))
       else
         r = exp(trials*log(1.0_dp-q))
       end if
+      call invert_binomial(trials, q, u, r, x)
+    else
+      sd = sqrt(mean*(1.0_dp-q))
+      x = anint(mean+sd*inverse_normal_cdf(u))
+      x = min(trials, max(0.0_dp, x))
+    end if
+    if (p > 0.5_dp) x = trials-x
+  end function
+
+  pure subroutine invert_binomial(trials, q, uniform, zero_mass, x, boundary_distance)
+    real(dp), intent(in) :: trials, q, uniform, zero_mass
+    real(dp), intent(out) :: x
+    real(dp), intent(out), optional :: boundary_distance
+    real(dp) :: u, r, s, a, mean, limit
+    integer :: k
+
+    u = uniform
+    r = zero_mass
+    x = 0.0_dp
+    if (u > r) then
       s = q/(1.0_dp-q)
       a = (trials+1.0_dp)*s
-      x = 0.0_dp
+      mean = trials*q
       ! Roundoff can leave the summed probabilities slightly below one; stop
       ! twelve standard deviations out instead of running into the far tail.
-      limit = min(trials, anint(trials*q+12.0_dp*sqrt(trials*q)+12.0_dp))
+      limit = min(trials, anint(mean+12.0_dp*sqrt(mean)+12.0_dp))
       do k = 1, 400
         if (u <= r .or. x >= limit) exit
         u = u-r
         x = x+1.0_dp
         r = r*(a/x-s)
       end do
-    else
-      sd = sqrt(trials*q*(1.0_dp-q))
-      x = anint(trials*q+sd*inverse_normal_cdf(u))
-      x = min(trials, max(0.0_dp, x))
     end if
-    if (p > 0.5_dp) x = trials-x
-  end function
+    if (present(boundary_distance)) boundary_distance = min(u, abs(u-r))
+  end subroutine invert_binomial
 
   ! Standard normal quantile (Acklam's rational approximation, |rel. error| < 1.2e-9).
   pure function inverse_normal_cdf(probability) result(z)

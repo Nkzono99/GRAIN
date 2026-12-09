@@ -8,6 +8,7 @@ Usage: fpm run --runner 'python3 tools/check_cli.py'
 import csv
 import math
 import json
+import os
 import struct
 from pathlib import Path
 import subprocess
@@ -35,7 +36,7 @@ class CommandLineTests(unittest.TestCase):
         self.config.write_text(EXAMPLE.read_text())
         self.output = self.case / "particles.csv"
 
-    def invoke(self, *arguments, success=True):
+    def invoke(self, *arguments, success=True, env=None):
         result = subprocess.run(
             [str(EXECUTABLE), *map(str, arguments)],
             cwd=self.work,
@@ -43,12 +44,66 @@ class CommandLineTests(unittest.TestCase):
             stderr=subprocess.PIPE,
             universal_newlines=True,
             timeout=15,
+            env=env,
         )
         if success:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         else:
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
+
+    def test_openmp_reproduces_contacts_and_charging(self):
+        spacing = 1.999e-4
+        positions = "\n".join(f"[{(i+.5)*spacing}, {(j+.5)*spacing}, {(k+.5)*spacing}],"
+                              for k in range(16) for j in range(12) for i in range(12))
+        length = 12 * spacing
+        self.config.write_text(f'''[run]
+dt = 1e-8
+steps = 3
+[domain]
+gravity = [0.0, 0.0, 0.0]
+lengths = [{length}, {length}, 0.0]
+periodic_axes = ["x", "y"]
+floor_offset = 0.0
+[particles]
+radius = 1e-4
+density = 3000.0
+positions = [
+{positions}
+]
+[material]
+young_modulus = 1e8
+poisson_ratio = 0.25
+[contact]
+normal = "hertz"
+tangential = "mdr"
+restitution = 0.5
+friction = 0.5
+[tribocharging]
+model = "donor_acceptor"
+site_length = 1e-9
+patch_length = 7e-8
+donor_fraction = 0.2
+acceptor_fraction = 0.6
+transfer_probability = 0.1
+coulomb_force = true
+[output]
+particles_file = "particles.csv"
+contacts_file = "contacts.csv"
+summary_file = "summary.json"
+[checkpoint]
+file = "state.bin"
+''')
+        files = ("particles.csv", "contacts.csv", "summary.json", "state.bin")
+        env = {**os.environ, "OMP_DYNAMIC": "FALSE", "OMP_THREAD_LIMIT": "4"}
+        self.invoke(self.config, env={**env, "OMP_NUM_THREADS": "1"})
+        expected = {name: (self.case / name).read_bytes() for name in files}
+        with self.output.open(newline="") as stream:
+            self.assertTrue(any(float(row["charge_c"]) != 0.0 for row in csv.DictReader(stream)))
+        for threads in (2, 4):
+            self.invoke(self.config, env={**env, "OMP_NUM_THREADS": str(threads)})
+            for name in files:
+                self.assertEqual((self.case / name).read_bytes(), expected[name], (threads, name))
 
     def rows(self, path=None):
         with (path or self.output).open(newline="") as stream:

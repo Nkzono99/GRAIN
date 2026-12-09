@@ -35,6 +35,13 @@ equations of Zhang, Ozel & Hartzell (2024); no LIGGGHTS source code is used.
 toml-f v0.5.1 is an external fpm dependency, licensed under Apache-2.0 OR MIT.
 Its original notices remain with the dependency.
 
+grain-sim links pcg-cpp-fortran-bind at revision
+691b03ddcc0b0f16e5be84411503bba60eacfe4c under Apache-2.0.
+Copyright (c) 2014-2017 Melissa O'Neill and PCG Project contributors.
+Copyright (c) 2025 Jin Nakazono.
+The fork adds Fortran ISO_C_BINDING wrappers to pcg-cpp and distributes them
+under Apache-2.0. See LICENSES/Apache-2.0-PCG.txt for the full license.
+
 The measured Apollo 11 regolith models in python/grain_dem/data/regolith/
 and data/apollo-10084/ are derived from NIST data, DOI
 10.18434/mds2-3043. They are distributed under the NIST data/works terms

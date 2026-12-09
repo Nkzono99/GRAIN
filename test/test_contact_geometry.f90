@@ -3,6 +3,7 @@ program test_contact_geometry
   use grain_kinds, only: dp, i64, pi
   use grain_particles, only: particles_t, initialize_particles
   use grain_domain, only: domain_t, wrap_particles
+  use grain_cells, only: cells_t, neighbor_cells
   use grain_contacts, only: contacts_t, rebuild_contacts
   use grain_contact_force, only: contact_model_t, update_forces
   use grain_integrator, only: step_dem
@@ -11,7 +12,9 @@ program test_contact_geometry
   implicit none
 
   call cells_against_brute_force()
+  call stencil_order()
   call forces_and_history()
+  call corrector_geometry()
   call periodic_history()
   call periodic_energy()
   print '(a)', 'PASS: cells, CSR, forces/torques, history rotation/reset and V5 periodic continuity/energy'
@@ -77,6 +80,26 @@ contains
     end do
   end subroutine cells_against_brute_force
 
+  subroutine stencil_order()
+    type(cells_t) :: cells
+    type(domain_t) :: domain
+    integer :: neighbors(27), n
+
+    cells%count = [1, 2, 3]
+    allocate(cells%index(3,1))
+    cells%index(:,1) = [1, 2, 1]
+    domain%periodic = .true.
+    call neighbor_cells(cells, domain, 1, neighbors, n)
+    call check(n == 6, 'periodic stencil visits each cell once')
+    call check(all(neighbors(:6) == [5, 6, 1, 2, 3, 4]), 'periodic stencil keeps first-offset order')
+
+    cells%index(:,1) = [1, 1, 3]
+    domain%periodic(3) = .false.
+    call neighbor_cells(cells, domain, 1, neighbors, n)
+    call check(n == 4, 'nonperiodic axis stops at the boundary')
+    call check(all(neighbors(:4) == [4, 3, 6, 5]), 'mixed stencil keeps first-offset order')
+  end subroutine stencil_order
+
   subroutine forces_and_history()
     type(particles_t) :: p
     type(domain_t) :: d
@@ -133,6 +156,47 @@ contains
     call close_to(contacts%item(1)%fn, 0.0_dp, 0.0_dp, 'separation cannot produce attraction')
     call close_to(norm(contacts%item(1)%tangent), 0.0_dp, 0.0_dp, 'unloaded spring is cleared')
   end subroutine forces_and_history
+
+  subroutine corrector_geometry()
+    type(particles_t) :: particles, rebuilt
+    type(domain_t) :: domain
+    type(contact_model_t) :: law
+    type(contacts_t) :: contacts, rebuilt_contacts
+    character(len=:), allocatable :: error
+    real(dp) :: x(3,2), zero(3,2)
+
+    x(:,1) = [0.0_dp, 0.0_dp, 0.97_dp]
+    x(:,2) = [1.9_dp, 0.0_dp, 0.97_dp]
+    zero = 0.0_dp
+    domain%floor%enabled = .true.
+    law = model(1e5_dp, 0.4_dp)
+    law%restitution = 0.5_dp
+    law%rolling = 'epsd'
+    law%rolling_friction = 0.05_dp
+    call initialize_particles(particles, 1.0_dp, 1.0_dp, x, zero, zero)
+    call update_forces(particles, domain, law, contacts, 0.0_dp, error)
+    call no_error(error)
+    particles%position(2,2) = 0.02_dp
+    particles%velocity(2,2) = 0.3_dp
+    particles%omega(3,1) = 0.25_dp
+    call update_forces(particles, domain, law, contacts, 0.01_dp, error)
+    call no_error(error)
+    call check(contacts%n == 3, 'corrector fixture has the pair and both floor contacts')
+    particles%velocity(2,2) = 0.6_dp
+    rebuilt = particles
+    rebuilt_contacts = contacts
+
+    call update_forces(particles, domain, law, contacts, 0.0_dp, error, reuse_geometry=.true.)
+    call no_error(error)
+    call update_forces(rebuilt, domain, law, rebuilt_contacts, 0.0_dp, error)
+    call no_error(error)
+    call check(all(abs(particles%force-rebuilt%force) <= 0), 'corrector refreshes the same forces as a rebuild')
+    call check(all(abs(particles%torque-rebuilt%torque) <= 0), 'corrector refreshes the same torques as a rebuild')
+    call close_to(norm(contacts%item(1)%tangent-rebuilt_contacts%item(1)%tangent), 0.0_dp, 0.0_dp, &
+      'corrector transports tangential history as a rebuild would')
+    call close_to(norm(contacts%item(1)%rolling-rebuilt_contacts%item(1)%rolling), 0.0_dp, 0.0_dp, &
+      'corrector transports rolling history as a rebuild would')
+  end subroutine corrector_geometry
 
   subroutine periodic_history()
     type(particles_t) :: p

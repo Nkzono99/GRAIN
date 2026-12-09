@@ -3,6 +3,8 @@ program grain
   use, intrinsic :: iso_fortran_env, only: error_unit
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use grain_kinds, only: dp, i64
+  use grain_parallel, only: configure_threads
+  use grain_mpi, only: mpi_rank, mpi_size, start_mpi, finish_mpi, abort_mpi, sync_mpi
   use grain_config, only: config_t, read_config
   use grain_particles, only: particles_t, initialize_particles, set_radii
   use grain_integrator, only: step_gravity, step_dem
@@ -26,29 +28,37 @@ program grain
   character(len=512) :: message
   integer :: arg_length, diagnostics_unit, stat, max_particles
   integer(i64) :: step, completed
-  logical :: generated, changed, charging
+  logical :: generated, changed, charging, writer
   real(dp) :: kinetic, overlap, force_ratio, kinetic_limit, force_limit
   real(dp) :: translation,rotation,stopping_kinetic
   real(dp) :: box_position(3),box_velocity(3),box_acceleration(3),old_gravity(3),time
 
+  call start_mpi()
+  writer = mpi_rank == 0
   if (command_argument_count() /= 1) then
-    write(error_unit, '(a)') 'Usage: grain-sim CONFIG.toml'
-    stop 1
+    if (writer) write(error_unit, '(a)') 'Usage: grain-sim CONFIG.toml'
+    call abort_mpi()
   end if
   call get_command_argument(1, length=arg_length)
   allocate(character(len=arg_length) :: filename)
   call get_command_argument(1, filename)
   if (filename == '--help' .or. filename == '-h') then
-    print '(a)', 'Usage: grain-sim CONFIG.toml'
-    print '(a)', 'Spherical DEM: contact, adhesion, rolling, deposition and periodicity (SI units).'
+    if (writer) then
+      print '(a)', 'Usage: grain-sim CONFIG.toml'
+      print '(a)', 'Spherical DEM: contact, adhesion, rolling, deposition and periodicity (SI units).'
+    end if
+    call finish_mpi()
     stop
   end if
 
+  call configure_threads()
   call read_config(filename, config, error)
   if (allocated(error)) call fail(error)
   if (len(config%shape_file) > 0 .or. size(config%shape_files)>0) then
+    if (mpi_size > 1) call fail('MPI runs currently require spherical particles.')
     call run_clumps(config,error)
     if (allocated(error)) call fail(error)
+    call finish_mpi()
     stop
   end if
   generated = config%deposition%mode /= 'explicit'
@@ -99,7 +109,11 @@ program grain
       if (allocated(error)) call fail(error)
     end if
   end if
-  if (len(config%diagnostics_file) > 0) then
+  ! A restart may overwrite its input checkpoint. All ranks must finish reading
+  ! it before the writer can produce any output, including a zero-step restart.
+  call sync_mpi()
+  if (writer .and. mpi_size > 1) print '(a,i0)', 'MPI ranks: ', mpi_size
+  if (writer .and. len(config%diagnostics_file) > 0) then
     open(newunit=diagnostics_unit,file=config%diagnostics_file,status='replace',action='write',iostat=stat,iomsg=message)
     if (stat /= 0) call fail('Cannot open diagnostics: '//trim(message))
     write(diagnostics_unit,'(a)',iostat=stat,iomsg=message) &
@@ -138,7 +152,7 @@ program grain
     completed = step
     if (modulo(step,int(config%deposition%check_interval,i64)) == 0) then
       call measure_state(particles,config%domain,contacts,kinetic,overlap,force_ratio,translation,rotation)
-      if (len(config%diagnostics_file) > 0) then
+      if (writer .and. len(config%diagnostics_file) > 0) then
         write(diagnostics_unit,'(i0,",",es25.16e3,",",i0,3(",",es25.16e3),",",i0,11(",",es25.16e3))', &
           iostat=stat,iomsg=message) step,time,size(particles%id),kinetic,overlap,force_ratio, &
           merge(1,0,deposition%adhesion_active),box_position,box_velocity,box_acceleration,translation,rotation
@@ -172,7 +186,7 @@ program grain
             deposition%quiet = 0
             call update_forces(particles,config%domain,model,contacts,0.0_dp,error)
             if (allocated(error)) call fail(error)
-            print '(a,i0)', 'Adhesion enabled after settling at step ',step
+            if (writer) print '(a,i0)', 'Adhesion enabled after settling at step ',step
           else
             deposition%converged = .true.
             exit
@@ -185,14 +199,14 @@ program grain
         call save_checkpoint(step)
       end if
     end if
-    if (config%snapshot_interval > 0) then
+    if (writer .and. config%snapshot_interval > 0) then
       if (modulo(step,int(config%snapshot_interval,i64)) == 0) then
         call write_snapshot(config%snapshot_prefix,step,config%dt,particles,error)
         if (allocated(error)) call fail(error)
       end if
     end if
   end do
-  if (len(config%diagnostics_file) > 0) then
+  if (writer .and. len(config%diagnostics_file) > 0) then
     close(diagnostics_unit,iostat=stat,iomsg=message)
     if (stat /= 0) call fail('Cannot close diagnostics: '//trim(message))
   end if
@@ -200,39 +214,45 @@ program grain
     any(.not. ieee_is_finite(particles%omega)) .or. any(.not. ieee_is_finite(particles%orientation))) then
     call fail('Non-finite final state; check input magnitudes and run duration.')
   end if
-  if (len(config%checkpoint_file) > 0) then
-    call save_checkpoint(completed)
-  end if
-  call write_particles_csv(config%particles_file, particles, error)
-  if (allocated(error)) call fail(error)
-  if (len(config%contacts_file) > 0) then
-    call write_contacts_csv(config%contacts_file, contacts, error)
-    if (allocated(error)) call fail(error)
-  end if
-  status = 'completed'
-  if (generated) status = 'max_steps'
-  if (deposition%converged) status = 'converged'
-  if (deposition%converged .and. config%deposition%kinetic_scope == 'translation') status = 'geometry_converged'
-  call measure_state(particles,config%domain,contacts,kinetic,overlap,force_ratio,translation,rotation)
-  if (len(config%summary_file) > 0) then
-    if (charging) then
-      call write_summary(config%summary_file,status,completed,config%dt,size(particles%id), &
-        contacts%n,kinetic,overlap,force_ratio,error,translation,rotation,config%deposition%kinetic_scope, &
-        sum(particles%charge),config%tribocharging%floor_charge)
-    else
-      call write_summary(config%summary_file,status,completed,config%dt,size(particles%id), &
-        contacts%n,kinetic,overlap,force_ratio,error,translation,rotation,config%deposition%kinetic_scope)
-    end if
-    if (allocated(error)) call fail(error)
-  end if
-  print '(a,i0,a,es16.8e3,3a)', 'Completed ', completed, ' steps; time = ', &
-    real(completed, dp) * config%dt, ' s; status=',status
-  print '(a,i0,2a)', 'Wrote ', size(particles%id), ' particles to ', config%particles_file
+  if (writer) call write_final_output()
+  call finish_mpi()
 
 contains
 
+  subroutine write_final_output()
+    if (len(config%checkpoint_file) > 0) then
+      call save_checkpoint(completed)
+    end if
+    call write_particles_csv(config%particles_file, particles, error)
+    if (allocated(error)) call fail(error)
+    if (len(config%contacts_file) > 0) then
+      call write_contacts_csv(config%contacts_file, contacts, error)
+      if (allocated(error)) call fail(error)
+    end if
+    status = 'completed'
+    if (generated) status = 'max_steps'
+    if (deposition%converged) status = 'converged'
+    if (deposition%converged .and. config%deposition%kinetic_scope == 'translation') status = 'geometry_converged'
+    call measure_state(particles,config%domain,contacts,kinetic,overlap,force_ratio,translation,rotation)
+    if (len(config%summary_file) > 0) then
+      if (charging) then
+        call write_summary(config%summary_file,status,completed,config%dt,size(particles%id), &
+          contacts%n,kinetic,overlap,force_ratio,error,translation,rotation,config%deposition%kinetic_scope, &
+          sum(particles%charge),config%tribocharging%floor_charge)
+      else
+        call write_summary(config%summary_file,status,completed,config%dt,size(particles%id), &
+          contacts%n,kinetic,overlap,force_ratio,error,translation,rotation,config%deposition%kinetic_scope)
+      end if
+      if (allocated(error)) call fail(error)
+    end if
+    print '(a,i0,a,es16.8e3,3a)', 'Completed ', completed, ' steps; time = ', &
+      real(completed, dp) * config%dt, ' s; status=',status
+    print '(a,i0,2a)', 'Wrote ', size(particles%id), ' particles to ', config%particles_file
+  end subroutine write_final_output
+
   subroutine save_checkpoint(at_step)
     integer(i64), intent(in) :: at_step
+    if (.not. writer) return
     if (charging) then
       call write_checkpoint(config%checkpoint_file,config%signature,at_step,particles,contacts,deposition,error, &
         config%tribocharging%floor_charge)
@@ -245,6 +265,7 @@ contains
   subroutine fail(message)
     character(len=*), intent(in) :: message
     write(error_unit, '(a)') 'GRAIN: '//message
-    stop 1
+    flush(error_unit)
+    call abort_mpi()
   end subroutine fail
 end program grain

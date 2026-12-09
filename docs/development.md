@@ -95,7 +95,8 @@ tssrun -p <queue> -t 0:15:00 --rsc p=1:t=2:c=2 bash -lc '
 Intel の profile（`laurel` など）は `make test INSTALL_PROFILE=laurel` のように Makefile 経由で使うと、
 `PrgEnvIntel` の読み込みまで行います。
 
-GRAIN は直列計算です。複数の seed は別プロセスとして並べて実行します。
+OpenMP だけを使う場合は `--rsc p=1:t=4:c=4` と `OMP_NUM_THREADS=4` のように指定します。
+複数ランクを割り当てる場合は [MPI ビルド](guide/mpi.md)を使います。複数の seed は別の run として投入できます。
 
 ## 文書
 

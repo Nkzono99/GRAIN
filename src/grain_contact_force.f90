@@ -15,6 +15,7 @@ module grain_contact_force
   use grain_adhesion, only: adhesion_t, pull_off, jkr_radius, jkr_force
   use grain_microslip, only: microslip_force
   use grain_electrostatics, only: add_coulomb_forces, coulomb_cutoff
+  use grain_parallel, only: worker_count
   implicit none
   private
   public :: contact_model_t, contact_coefficients, update_forces, evaluate_contact
@@ -72,7 +73,10 @@ contains
     ct = model%tangential_damping_ratio * cn
   end subroutine contact_coefficients
 
-  subroutine update_forces(particles, domain, model, contacts, dt, error, history_velocity, history_omega)
+  ! The Verlet corrector can reuse the predictor's geometry after changing
+  ! only velocities. In that case the previous normal and arms are those of
+  ! the same geometry, as they would be after rebuilding the contact list.
+  subroutine update_forces(particles, domain, model, contacts, dt, error, history_velocity, history_omega, reuse_geometry)
     type(particles_t), intent(inout) :: particles
     type(domain_t), intent(in) :: domain
     type(contact_model_t), intent(in) :: model
@@ -80,8 +84,10 @@ contains
     real(dp), intent(in) :: dt
     character(len=:), allocatable, intent(out) :: error
     real(dp), intent(in), optional :: history_velocity(:, :), history_omega(:, :)
-    real(dp) :: reference, vi(3), vj(3), wi(3), wj(3), force(3), moment(3), young, wall_young, work
-    integer :: i, j, k
+    logical, intent(in), optional :: reuse_geometry
+    real(dp) :: reference, force(3), moment(3), young, wall_young, work
+    integer :: i, j, k, workers
+    logical :: reuse
 
     do i = 1, size(particles%id)
       particles%force(:, i) = particles%mass(i) * domain%gravity
@@ -93,31 +99,34 @@ contains
       if (allocated(contacts%item)) deallocate(contacts%item)
       return
     end if
-    young = model%young/(2*(1-model%poisson**2))
-    wall_young = 1/((1-model%poisson**2)/model%young + (1-model%wall_poisson**2)/model%wall_young)
-    work = 0
-    if (model%adhesion%model == 'jkr') work = model%adhesion%work
-    call rebuild_contacts(particles, domain, contacts, error, work, young, wall_young)
-    if (allocated(error)) return
-    if (allocated(particles%owner) .and. model%adhesion%model == 'constant') &
-      call share_clump_adhesion(particles, domain, contacts, model%adhesion%clump_merge_ratio)
+    reuse = .false.
+    if (present(reuse_geometry)) reuse = reuse_geometry
+    if (.not. reuse) then
+      young = model%young/(2*(1-model%poisson**2))
+      wall_young = 1/((1-model%poisson**2)/model%young + (1-model%wall_poisson**2)/model%wall_young)
+      work = 0
+      if (model%adhesion%model == 'jkr') work = model%adhesion%work
+      call rebuild_contacts(particles, domain, contacts, error, work, young, wall_young)
+      if (allocated(error)) return
+      if (allocated(particles%owner) .and. model%adhesion%model == 'constant') &
+        call share_clump_adhesion(particles, domain, contacts, model%adhesion%clump_merge_ratio)
+    end if
     reference = model%reference_overlap_ratio * sum(particles%radius) / real(size(particles%id), dp)
+    workers = worker_count(contacts%n, 512)
+    if (workers > 1) then
+      ! Each evaluation writes only one contact history. Accumulate the force
+      ! and torque below in contact order, where several contacts share a body.
+      !$omp parallel do default(none) num_threads(workers) schedule(static) &
+      !$omp& shared(contacts, particles, model, reuse, reference, dt, history_velocity, history_omega)
+      do k = 1, contacts%n
+        call refresh_contact(k)
+      end do
+      !$omp end parallel do
+    end if
     do k = 1, contacts%n
+      if (workers == 1) call refresh_contact(k)
       i = contacts%item(k)%i
       j = contacts%item(k)%j
-      vi = particles%velocity(:, i)
-      wi = particles%omega(:, i)
-      if (present(history_velocity)) vi = history_velocity(:, i)
-      if (present(history_omega)) wi = history_omega(:, i)
-      vj = 0.0_dp
-      wj = 0.0_dp
-      if (j > 0) then
-        vj = particles%velocity(:, j)
-        wj = particles%omega(:, j)
-        if (present(history_velocity)) vj = history_velocity(:, j)
-        if (present(history_omega)) wj = history_omega(:, j)
-      end if
-      call evaluate_contact(particles, model, contacts%item(k), reference, dt, vi-vj, wi, wj)
       force = contacts%item(k)%fn * contacts%item(k)%normal + contacts%item(k)%ft
       moment = cross(contacts%item(k)%normal, contacts%item(k)%ft)
       particles%force(:, i) = particles%force(:, i) + force
@@ -134,6 +143,35 @@ contains
     if (any(.not. ieee_is_finite(particles%force)) .or. any(.not. ieee_is_finite(particles%torque))) then
       error = 'Non-finite contact force; check material, dt and overlap.'
     end if
+  contains
+    subroutine refresh_contact(k)
+      integer, intent(in) :: k
+      integer :: i, j
+      real(dp) :: vi(3), vj(3), wi(3), wj(3)
+
+      associate (contact => contacts%item(k))
+        if (reuse) then
+          contact%previous_normal = contact%normal
+          contact%previous_arm_i = contact%arm_i
+          contact%previous_arm_j = contact%arm_j
+        end if
+        i = contact%i
+        j = contact%j
+        vi = particles%velocity(:, i)
+        wi = particles%omega(:, i)
+        if (present(history_velocity)) vi = history_velocity(:, i)
+        if (present(history_omega)) wi = history_omega(:, i)
+        vj = 0.0_dp
+        wj = 0.0_dp
+        if (j > 0) then
+          vj = particles%velocity(:, j)
+          wj = particles%omega(:, j)
+          if (present(history_velocity)) vj = history_velocity(:, j)
+          if (present(history_omega)) wj = history_omega(:, j)
+        end if
+        call evaluate_contact(particles, model, contact, reference, dt, vi-vj, wi, wj)
+      end associate
+    end subroutine refresh_contact
   end subroutine update_forces
 
   subroutine evaluate_contact(particles, model, contact, reference, dt, velocity_mid, wi_mid, wj_mid)

@@ -20,7 +20,7 @@ Read [workflow and inputs](../../references/workflow.md) for paths, units and re
   Use it when requested for geometry preparation; use `"total"` for full mechanical rest.
   Always preserve angular velocities and orientations.
 - Preserve dt convergence and contact-overlap checks. A completed scheduler job is not proof of settling.
-- Current GRAIN is serial: one process and one core per run. Parallelize independent seeds/cases.
+- Use one process per GRAIN run. Use several OpenMP threads and matching CPU cores for large particle or contact counts. Run independent seeds as separate jobs.
   For KUDPC, use the installed HPC workflow and verified partition; build and run on compute nodes.
 - For runops setup and local Fortran builds, use the [runops reference](../../references/runops.md).
 - Continue a run using a copied checkpoint, unchanged physics/seed/dt, and a larger cumulative

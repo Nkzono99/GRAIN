@@ -80,13 +80,16 @@ class RunopsAdapter(unittest.TestCase):
         (self.run / "input/restart_source.json").write_text('{"step": 1}')
         self.assertEqual(self.adapter.progress(self.run)["start"], 1)
 
-    def test_native_command_and_serial_guard(self):
+    def test_native_command_and_single_process_guard(self):
         self.assertEqual(self.adapter.build_command(SimpleNamespace(executable=Path("/a b/grain-sim")), self.run),
                          ["/a b/grain-sim", "input/grain.toml"])
-        result = subprocess.run(["bash", "-c", "\n".join(self.adapter.job_prelude(self.run))],
-                                cwd=self.run, env={**os.environ, "SLURM_NTASKS": "2"}, capture_output=True)
+        command = ["bash", "-c", "\n".join(self.adapter.job_prelude(self.run))]
+        env = {**os.environ, "SLURM_NTASKS": "2", "GRAIN_MPI_RUN": "0"}
+        result = subprocess.run(command, cwd=self.run, env=env, capture_output=True)
         self.assertEqual(result.returncode, 2)
-        self.assertIn(b"GRAIN is serial", result.stderr)
+        self.assertIn(b"GRAIN requires one process", result.stderr)
+        result = subprocess.run(command, cwd=self.run, env={**env, "GRAIN_MPI_RUN": "1"}, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
 
     def test_bundled_skills_have_resolvable_references(self):
         context = self.adapter.agent_context_dir()
