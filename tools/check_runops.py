@@ -87,10 +87,10 @@ interval = 2
 
     original_id, original = create("smoke")
     execute(original)
-    assert Adapter().summarize(original)["status"] == "completed"
+    assert Adapter().detect_status(original) == "completed"
     continued_id, continued = create("--from", original_id, "--continue", "--set", "run.steps=10")
     execute(continued)
-    assert Adapter().summarize(continued)["status"] == "completed"
+    assert Adapter().detect_status(continued) == "completed"
     _, full = create("smoke", "--set", "run.steps=10")
     execute(full)
     assert (continued / "work/particles.csv").read_bytes() == (full / "work/particles.csv").read_bytes()

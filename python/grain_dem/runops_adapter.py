@@ -157,11 +157,6 @@ class Adapter:
             "mkdir -p work/snapshots",
         ]
 
-    def summarize(self, run_dir: Path) -> dict[str, Any]:
-        summary = _summary(run_dir)
-        return {**summary, "solver_status": summary.get("status", "missing"),
-                "status": self.detect_status(run_dir)}
-
     def progress(self, run_dir: Path) -> dict[str, Any] | None:
         try:
             config = _config(run_dir)
@@ -194,6 +189,10 @@ class Adapter:
             return {"done": done, "total": total, "unit": "step", "start": start}
         except (OSError, KeyError, TypeError, ValueError):
             return None
+
+    def continuation_keys(self) -> list[str]:
+        """Params a continuation may change (runops >= 2.13); extend_inputs refuses physics changes."""
+        return ["run.steps", "output.*", "checkpoint.*"]
 
     def extend_inputs(self, src_run: Path, run_dir: Path, params: dict[str, Any]) -> list[str]:
         from runops.adapters import toml_override
