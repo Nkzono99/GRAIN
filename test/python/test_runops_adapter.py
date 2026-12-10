@@ -65,7 +65,7 @@ class RunopsAdapter(unittest.TestCase):
         (self.run / "input/grain.toml").write_text(self.adapter.case_template()["grain.toml"])
         self.summary({"status": "geometry_converged", "steps": 100})
         self.assertEqual(self.adapter.detect_status(self.run), "completed")
-        self.assertEqual(self.adapter.summarize(self.run)["solver_status"], "geometry_converged")
+        self.assertEqual(json.loads((self.run / "work/summary.json").read_text())["status"], "geometry_converged")
         self.summary({"status": "converged", "steps": 100})
         self.assertEqual(self.adapter.detect_status(self.run), "failed")
         self.summary({"status": "max_steps", "steps": 7000000})
@@ -185,7 +185,18 @@ class RunopsAdapter(unittest.TestCase):
         result = subprocess.run([EXECUTABLE, "input/grain.toml"], cwd=self.run, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.adapter.detect_status(self.run), "failed")
-        self.assertEqual(self.adapter.summarize(self.run)["solver_status"], "max_steps")
+        self.assertEqual(json.loads((self.run / "work/summary.json").read_text())["status"], "max_steps")
+
+
+class ContinuationKeys(unittest.TestCase):
+    def test_keys_match_what_extend_inputs_lets_a_continuation_change(self):
+        import fnmatch
+
+        keys = Adapter().continuation_keys()
+        for allowed in ("run.steps", "output.particles_file", "checkpoint.interval_steps"):
+            self.assertTrue(any(fnmatch.fnmatchcase(allowed, k) for k in keys), allowed)
+        for physics in ("run.dt", "particles.count", "contact.friction"):
+            self.assertFalse(any(fnmatch.fnmatchcase(physics, k) for k in keys), physics)
 
 
 class FileCLI(unittest.TestCase):
