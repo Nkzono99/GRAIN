@@ -1,7 +1,9 @@
 # A small rover-wheel demonstration: a 1 mm wheel with eight grousers rolls with
 # 20% slip over six lattice layers of 100 um spheres (288) under lunar gravity.
 # The x/y periodic box is 16 x 3 diameters; the rim spans the y period.
-# The wheel first lands and sinks under its load (start_time), then accelerates (ramp_time).
+# The wheel first lands under its load (start_time), then accelerates (ramp_time).
+# The dense lattice resists the grousers: the wheel rides from one grouser tip to
+# the next, and z varies by about (R + h)(1 - cos(pi/8)) = 70 um.
 # R/r = 10 keeps the case small; research runs use R/r = 30-50 and a settled bed
 # (docs/guide/wheel.md). Bed top: 0.9071 mm; the lowest grouser starts 5 um above it.
 [run]
