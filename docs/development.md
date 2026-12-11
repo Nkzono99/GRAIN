@@ -25,6 +25,7 @@ GRAIN のコードを変更する人向けの説明です。設計の背景は [
 | `grain_sphere_simulator`, `grain_clump_simulator` | 球 DEM と剛体の初期化、時間ループ、出力の制御 |
 | `grain_particles` | 粒子の状態量（allocatable な配列） |
 | `grain_domain`, `grain_walls` | 周期箱、最小像、wrap、床 |
+| `grain_wheel` | 車輪（リムとグローサー）の形、指定した運動と荷重による上下動、反力 |
 | `grain_cells`, `grain_contacts` | セル法による接触探索と履歴の引き継ぎ |
 | `grain_contact_types`, `grain_clump_contacts` | 接点と接点一覧（CSR）の型、クランプ内の付着力配分 |
 | `grain_contact_law`, `grain_contact_force` | 接触力の計算式、接点ごとの評価と力・トルクの集計（MIT） |

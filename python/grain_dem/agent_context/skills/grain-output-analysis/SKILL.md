@@ -19,6 +19,8 @@ Read [output and input conventions](../../references/workflow.md) before interpr
   Confirm their pre-vibration states agree. Compare thickness, packing fraction, coordination,
   surface roughness and ID-matched displacements. Higher packing fraction alone is not crystallization.
 - Report the seed count and actual conditions; do not generalize a three-seed pilot to all amplitudes.
+- For wheel runs use the `*_mean_*` columns of `wheel.csv` for drawbar pull and torque; single-step
+  values fluctuate with contacts entering and leaving. Measure sinkage against the undisturbed bed ahead.
 - Use `grain analyse` with the frozen config and contacts. Store scripts, figures and conclusions
   in the runops analysis directory appropriate to the compared runs.
 - Use `grain export-beach` with a BEACH template for a complete plasma case.
