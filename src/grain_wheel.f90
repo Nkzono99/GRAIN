@@ -9,6 +9,7 @@ module grain_wheel
   use grain_walls, only: plane_t, plane_distance
   use grain_particles, only: particles_t
   use grain_contact_types, only: contacts_t
+  use grain_parallel, only: worker_count
   implicit none
   private
   public :: wheel_t, wheel_parts, wheel_outer_radius, wheel_near, wheel_part_geometry, wheel_wall_radius
@@ -382,7 +383,8 @@ contains
   ! Reaction of the current contact forces on the wheel, summed in contact
   ! order. The contact list and its forces are the same on every rank. Only
   ! the rows of spheres the search could pair with the wheel (the same reach,
-  ! the same positions) are read; wheel contacts end each row.
+  ! the same positions) are read; wheel contacts end each row. The threads only
+  ! mark those rows, so the sum does not depend on the thread count.
   subroutine wheel_reaction(wheel, lengths, periodic, particles, contacts)
     type(wheel_t), intent(inout) :: wheel
     real(dp), intent(in) :: lengths(3)
@@ -390,15 +392,24 @@ contains
     type(particles_t), intent(in) :: particles
     type(contacts_t), intent(in) :: contacts
     real(dp) :: force(3), lever(3)
-    integer :: i, k, first
+    logical, allocatable :: near(:)
+    integer :: i, k, first, n, workers
 
     wheel%force = 0
     wheel%torque = 0
     wheel%contacts = 0
     if (contacts%n == 0 .or. .not. allocated(contacts%row)) return
-    do i = 1, size(particles%id)
-      if (.not. wheel_near(wheel, lengths, periodic, particles%position(:, i), &
-        particles%radius(i)+wheel%reach_margin)) cycle
+    n = size(particles%id)
+    allocate(near(n))
+    workers = worker_count(n, 8192)
+    !$omp parallel do default(none) num_threads(workers) if(workers > 1) schedule(static) &
+    !$omp& shared(n, near, wheel, lengths, periodic, particles)
+    do i = 1, n
+      near(i) = wheel_near(wheel, lengths, periodic, particles%position(:, i), particles%radius(i)+wheel%reach_margin)
+    end do
+    !$omp end parallel do
+    do i = 1, n
+      if (.not. near(i)) cycle
       first = contacts%row(i+1)
       do while (first > contacts%row(i))
         if (contacts%item(first-1)%j >= 0) exit
