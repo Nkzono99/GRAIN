@@ -125,10 +125,34 @@ interval = 2
         run(root / "skewed-four", 4, skewed)
         match(root / "skewed-one", root / "skewed-four", ("particles.csv", "contacts.csv", "summary.json", "state.bin"))
 
+        # A wheel on a lattice bed: its state, CSV and contacts agree for any rank count,
+        # with the replicated (Mindlin) and the distributed (MDR) contact evaluation.
+        wheel = example.with_name("wheel.toml").read_text()
+        for before, after in (("steps = 20000", "steps = 4000"), ("start_time = 2e-3", "start_time = 1e-3"),
+                              ("ramp_time = 2e-3", "ramp_time = 1e-3"), ("wheel_interval = 200", "wheel_interval = 100")):
+            wheel = wheel.replace(before, after)
+        wheel += '\n[checkpoint]\nfile = "state.bin"\ninterval = 1000\n'
+        finite = wheel.replace('periodic_axes = ["x", "y"]', 'periodic_axes = ["x"]').replace(
+            "grousers = 8", "width = 4e-4\ngrousers = 8")
+        for name, source in (("wheel", wheel),
+                             ("wheel-mdr", wheel.replace('normal = "hertz"', 'normal = "hertz"\ntangential = "mdr"')),
+                             ("wheel-finite", finite)):
+            files = ("particles.csv", "contacts.csv", "summary.json", "wheel.csv", "state.bin")
+            for ranks in (1, 2, 4):
+                run(root / f"{name}-{ranks}", ranks, source)
+            match(root / f"{name}-1", root / f"{name}-2", files)
+            match(root / f"{name}-1", root / f"{name}-4", files)
+            assert any(int(line.split(",")[1]) < 0 for line in (root / f"{name}-1/contacts.csv").read_text().splitlines()[1:])
+            run(root / f"{name}-part", 2, source.replace("steps = 4000", "steps = 2500"))
+            run(root / f"{name}-continued", 4, source + f'restart = "../{name}-part/state.bin"\n')
+            match(root / f"{name}-1", root / f"{name}-continued", files[:3] + files[4:])
+            rows = (root / f"{name}-1/wheel.csv").read_text().splitlines(keepends=True)
+            assert (root / f"{name}-continued/wheel.csv").read_text() == rows[0] + "".join(rows[27:])
+
         # With four ranks and two particles, the first nonempty range is off root.
         coincident = config.replace("[265.1e-6, 100e-6, 34.99e-6]", "[34.9e-6, 100e-6, 34.99e-6]")
         run(root / "coincident", 4, coincident, expect_error="Coincident particle centers")
-    print("PASS: MPI output, weighted and empty ranges, MDR checkpoints, rank-changing restart, rain and collective errors")
+    print("PASS: MPI output, weighted and empty ranges, MDR checkpoints, rank-changing restart, rain, wheel and collective errors")
 
 
 if __name__ == "__main__":
