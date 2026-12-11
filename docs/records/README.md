@@ -20,5 +20,6 @@ Git に保存した入力と小さな出力は [validation/](../../validation/) 
 | 2026-11-10 | [runops 連携](2026-11-10-runops-integration.md) | adapter と skill、wheel での実行と再開 |
 | 2026-11-10 | [30 球の振動比較](../../validation/vibration30/README.md) | 3 seed の無振動・振動比較（データと同じ場所に保存） |
 | 2026-12-11 | [車輪](2026-12-11-wheel.md) | 剛体の車輪の追加、テストの job、10⁵ 粒子の 1 step の時間、大きな明示配置の読み込み |
+| 2026-12-11 | [球集合の層を走る車輪](2026-12-11-wheel-clumps.md) | 球集合の剛体への車輪の対応、テストの job、Apollo 形状と真球の帯の 1 step の時間 |
 
 新しい記録は `YYYY-MM-DD-<内容>.md` の名前で追加し、この表に 1 行を足します。

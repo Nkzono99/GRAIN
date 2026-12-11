@@ -1,8 +1,8 @@
 # 車輪で層を走らせる
 
-静止した球の層の上で剛体の車輪を転がし、轍、後ろへ飛ぶ粒子、沈下、牽引力、駆動トルクを調べるための機能です。
+静止した粒子の層の上で剛体の車輪を転がし、轍、後ろへ飛ぶ粒子、沈下、牽引力、駆動トルクを調べるための機能です。
 車輪は床と同じく質量無限大の壁として粒子に働き、前進速度と回転は入力で決めます。高さは固定するか、荷重で動かします。
-真球の明示配置にだけ対応します。キーの一覧は [入力パラメータ一覧](../reference/input.md#wheel)、
+真球と球集合の剛体（clump。Apollo 11 の実測形状など）の明示配置に対応します。キーの一覧は [入力パラメータ一覧](../reference/input.md#wheel)、
 接触の形と速度の式は [物理モデル](../reference/models.md#車輪) にあります。
 
 ## 例題
@@ -28,10 +28,13 @@ grain work/wheel/grain.toml        # 20000 step（0.02 s）
 
 車輪の計算は `[deposition]` と組み合わせられないので、層は別の計算で作って読み込みます。
 
-**明示配置で読み込む。** 堆積の計算（[堆積配置を作る](packing.md)）の `particles.csv` を、
-車輪の入力の `[particles]` の配列に書き写します。
+**明示配置で読み込む。** 堆積の計算（[堆積配置を作る](packing.md)、[非球形剛体](rigid-clumps.md)）の
+`particles.csv` を、車輪の入力の `[particles]` の配列に書き写します。球集合の剛体では、`particles.csv` の
+位置は重心、`r` は体積等価半径（形状の倍率）で、形状の番号は隣の `particles.csv.shapes.csv` にあります。
 
 ```python
+import csv
+from pathlib import Path
 from grain_dem import read_particles
 
 bed = read_particles("work/bed/particles.csv")
@@ -39,20 +42,27 @@ bed = read_particles("work/bed/particles.csv")
 def rows(values):
     return "[\n" + ",\n".join("  [" + ", ".join(repr(float(v)) for v in row) + "]" for row in values) + "\n]"
 
-text = "\n".join([
+lines = [
     "positions = " + rows(bed.position),
     "velocities = " + rows(bed.velocity),
     "angular_velocities = " + rows(bed.omega),
     "orientations = " + rows(bed.orientation),
     "radii = [" + ", ".join(repr(float(r)) for r in bed.radius) + "]",
-])
-open("work/wheel/particles.toml", "w").write(text + "\n")   # [particles] に貼る
+]
+shapes = Path("work/bed/particles.csv.shapes.csv")      # 球集合の剛体のときだけある
+if shapes.exists():
+    with shapes.open() as stream:
+        lines.append("shape_ids = [" + ", ".join(row["shape_id"] for row in csv.DictReader(stream)) + "]")
+Path("work/wheel/particles.toml").write_text("\n".join(lines) + "\n")   # [particles] に貼る
 ```
 
+`[particles]` の `radius`、`density`、球集合の `shape_file` または `shape_files`（同じ順）は堆積の入力から写し、
+`count` と `[deposition]` は除きます。`repr` で書くので位置と姿勢はそのまま戻ります。
 接点の履歴（接線ばね・転がり）は引き継がれないので、層は少し動いて落ち着き直します。
 `start_time` を長めにとり、車輪を動かす前に落ち着かせてください。`dt`、材料、接触モデルは堆積の計算と揃えます。
 
-**checkpoint で読み込む。** 車輪のない計算の checkpoint に `[wheel]` を加えて再開すると、その step に車輪を置き、
+**checkpoint で読み込む。** 車輪のない計算の checkpoint（真球の `PEM3DCK0004`、球集合の `GRAINRCK0001`）に
+`[wheel]` を加えて再開すると、その step に車輪を置き、
 接点の履歴を保ったまま続けます。物理設定は `[wheel]` 以外すべて同じにする必要があるので、
 層の計算は明示配置（`[deposition]` なし）で落ち着かせたものに限ります。元の入力をコピーし、`[wheel]`、出力、
 `run.steps`（通算）と `checkpoint.restart` を加えます。`start_time` は車輪を置いた step から数えます。
@@ -131,6 +141,23 @@ sinkage = surface_z - wheel["rim_bottom_z_m"]
 - `contacts.csv` では車輪との接点が `j < 0`（リム `-1`、グローサー k が `-1-k`）です。`grain analyse` の配位数には数えません。
 - snapshot には車輪の状態が入りません。`snapshot_interval` を `wheel_interval` の倍数にし、同じ step の `wheel.csv` の行と合わせます。
 
+## 球集合の剛体の層
+
+球集合の剛体（`GRAINCLUMP1` の形状ファイル）の層でも、同じ `[wheel]` を使えます。
+
+- 剛体を作る代理球の一つひとつが、真球と同じ式でリムとグローサーに接触します。代理球の力とトルクは剛体の重心に集めます。
+- 接触の有効質量は剛体の質量、有効半径は代理球の半径から決めます（[物理モデル](../reference/models.md#車輪)）。
+- 一定付着では、一つの剛体の近い代理球の接点が同じ部品（リム、グローサー k）と接するとき、床と同じく引き剥がし力を分け合います。
+- 球集合の制約（転がり抵抗なし、`mindlin`、一定付着のみ）はそのまま適用されます。
+- 同梱の Apollo 11 の 24 形状では、代理球の和が元の形の体積の 37〜73%（平均 60%）しか覆いません。
+  質量は元の形の体積で数え、層は代理球の形で詰まるので、同じ個数・同じ体積等価半径の真球より薄く重い層になります
+  （[記録](../records/2026-12-11-wheel-clumps.md)）。真球の層と比べるときは、層の厚さか質量のどちらを揃えるかを決めてください。
+- 周期軸の長さは、最大の代理球の半径を最大半径として上と同じ条件を満たす必要があります。
+- 車輪の接点は `contacts.csv` に代理球番号 `i` と `j < 0` で書きます。
+- level-set 剛体（`GRAINLS1`）とは組み合わせられません。level-set の接点は、静止した床に対して表面点の一覧を作り置く方法で
+  探すため、動く車輪には別の探索と壁の速度の扱いが必要になるためです。
+- 球集合は 1 ランクで計算します（MPI のランク分割は真球だけです）。OpenMP のスレッドは使えます。
+
 ## 再開
 
 checkpoint には車輪の状態と車輪との接点の履歴が入るので、`checkpoint.restart` でも `resume = "auto"` でも、
@@ -140,7 +167,7 @@ runops では `wheel.csv` も `work/` に出力し、continuation では `[wheel
 
 ## 制限
 
-- 真球の明示配置だけに対応します。`[deposition]`、`[vibration]`、`[tribocharging]`、非球形剛体とは組み合わせられません。
+- 真球と球集合の剛体の明示配置に対応します。`[deposition]`、`[vibration]`、`[tribocharging]`、level-set 剛体とは組み合わせられません。
 - 車輪の横移動・傾き・回転の運動方程式はありません。回転は常に指定した値です。
 - 車輪と床の接触はありません。
 - 有効半径はリムの円柱面で `rR/(r+R)`、それ以外の面で `r` です（[物理モデル](../reference/models.md#車輪)）。
