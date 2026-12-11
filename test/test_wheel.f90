@@ -22,9 +22,10 @@ program test_wheel
   call reaction_balances_contacts()
   call finite_width_rests()
   call finite_width_reaction_balances()
+  call clump_reaction_balances()
   call load_reaches_equilibrium()
   print '(a)', 'PASS: wheel geometry (spanning and finite width), drive, Hertz rest on the rim, side face, edge '// &
-    'and grousers, spin direction, reaction balance and load'
+    'and grousers, spin direction, reaction balance (spheres and clumps) and load'
 contains
 
   function unit_wheel(width, grousers) result(wheel)
@@ -533,6 +534,109 @@ contains
     end do
     call check(d%wheel%contacts == contacts%n, 'reaction counts every wheel contact')
   end subroutine finite_width_reaction_balances
+
+  ! Rigid two-bead bodies around a wheel: the bead forces and torques, summed per
+  ! body as the clump simulator does, balance the wheel's reaction. Close bead
+  ! contacts of one body with one wheel part share one pull-off force.
+  subroutine clump_reaction_balances()
+    integer, parameter :: nb = 3, n = 2*nb
+    type(particles_t) :: p
+    type(domain_t) :: d
+    type(contacts_t) :: contacts
+    type(contact_model_t) :: model
+    character(len=:), allocatable :: error
+    real(dp) :: centre(3,nb), arm(3,nb), velocity(3,nb), spin(3,nb), x(3,n), v(3,n), w(3,n), offset(3,n)
+    real(dp) :: force(3,nb), torque(3,nb), total(3), moment(3), relative(3), r, big, h, radial(3), tangent(3), scale
+    integer :: b, k, m, axis, rim_scales, grouser_scales
+
+    r = 100e-6_dp
+    call lunar_box(d)
+    d%gravity = 0
+    big = d%wheel%radius
+    h = 300e-6_dp
+    d%wheel%grousers = 6
+    d%wheel%grouser_height = h
+    d%wheel%grouser_thickness = 100e-6_dp
+    d%wheel%initial_angle = 0.1_dp
+    d%wheel%speed = 0.05_dp
+    d%wheel%target_spin = 20.0_dp
+    d%wheel%initial_center(1) = 9.0e-3_dp
+    radial = [cos(0.1_dp), 0.0_dp, -sin(0.1_dp)]
+    tangent = [-sin(0.1_dp), 0.0_dp, -cos(0.1_dp)]
+    ! Body 1 lies across the rim top (beads 40 um apart along y), body 2 stands
+    ! on the tip of grouser 6, body 3 lies along y on the rim through the x seam.
+    centre(:,1) = [0.0_dp, 0.0_dp, big+0.9_dp*r]
+    arm(:,1) = [0.0_dp, 20e-6_dp, 0.0_dp]
+    centre(:,2) = (big+h+0.9_dp*r+150e-6_dp)*radial
+    arm(:,2) = 150e-6_dp*radial
+    centre(:,3) = (big+0.9_dp*r)*[cos(-0.6_dp), 0.0_dp, -sin(-0.6_dp)]+[0.0_dp, 0.3e-3_dp, 0.0_dp]
+    arm(:,3) = [0.0_dp, 150e-6_dp, 0.0_dp]
+    centre(:,3) = centre(:,3)-arm(:,3)
+    do b = 1, nb
+      centre(:,b) = centre(:,b)+d%wheel%initial_center
+      velocity(:,b) = 0.01_dp*[sin(1.0_dp*b), cos(2.0_dp*b), sin(3.0_dp*b)]
+      spin(:,b) = 30.0_dp*[cos(1.0_dp*b), sin(2.0_dp*b), cos(3.0_dp*b)]
+      do m = 1, 2
+        k = 2*(b-1)+m
+        offset(:,k) = merge(-1.0_dp, 1.0_dp, m == 1)*arm(:,b)
+        x(:,k) = centre(:,b)+offset(:,k)
+        v(:,k) = velocity(:,b)+cross(spin(:,b), offset(:,k))
+        w(:,k) = spin(:,b)
+      end do
+    end do
+    x(1,5:6) = x(1,5:6)-d%lengths(1)
+    x(2,:) = modulo(x(2,:), d%lengths(2))
+    call initialize_particles(p, r, 3000.0_dp, x, v, w)
+    ! Beads carry their body's mass and inertia, as in the clump simulator.
+    allocate(p%owner(n), p%owner_radius(nb))
+    p%owner = [1, 1, 2, 2, 3, 3]
+    p%owner_radius = 2*r
+    p%mass = 2*p%mass(1)
+    p%inertia = 5*p%inertia(1)
+    model = material(0.5_dp)
+    model%adhesion%model = 'constant'
+    model%adhesion%force = 1e-7_dp
+    call place_wheel(d%wheel, d%lengths, d%periodic)
+    call update_forces(p, d, model, contacts, 0.0_dp, error)
+    call no_error(error)
+    call wheel_reaction(d%wheel, d%lengths, d%periodic, p, contacts)
+    ! Body 1: two rim contacts, body 2: one grouser contact, body 3: two rim contacts.
+    call check(contacts%n == 5 .and. all(contacts%item(:contacts%n)%j < 0), 'clump beads touch only the wheel')
+    call check(d%wheel%contacts == 5, 'every bead contact reacts on the wheel')
+    rim_scales = 0
+    grouser_scales = 0
+    do k = 1, contacts%n
+      if (p%owner(contacts%item(k)%i) == 1) then
+        if (abs(contacts%item(k)%adhesion_scale-0.5_dp) < 1e-15_dp) rim_scales = rim_scales+1
+      else if (contacts%item(k)%j == -7) then
+        if (contacts%item(k)%adhesion_scale == 1.0_dp) grouser_scales = grouser_scales+1
+      end if
+    end do
+    call check(rim_scales == 2, 'close rim contacts of one body share one pull-off')
+    call check(grouser_scales == 1, 'the grouser contact keeps its own pull-off')
+    force = 0
+    torque = 0
+    do k = 1, n
+      b = p%owner(k)
+      force(:,b) = force(:,b)+p%force(:,k)
+      torque(:,b) = torque(:,b)+p%torque(:,k)+cross(offset(:,k), p%force(:,k))
+    end do
+    total = 0
+    moment = 0
+    do b = 1, nb
+      relative = centre(:,b)-d%wheel%center
+      if (b == 3) relative(1) = relative(1)-d%lengths(1)
+      relative(1) = relative(1)-d%lengths(1)*nint(relative(1)/d%lengths(1))
+      total = total+force(:,b)
+      moment = moment+cross(relative, force(:,b))+torque(:,b)
+    end do
+    scale = maxval(abs(total))
+    call check(scale > 0, 'nonzero clump reaction')
+    do axis = 1, 3
+      call close_to(d%wheel%force(axis), -total(axis), 1e-12_dp*scale, 'wheel force balances the clumps')
+      call close_to(d%wheel%torque(axis), -moment(axis), 1e-12_dp*scale*big, 'wheel torque balances the clumps')
+    end do
+  end subroutine clump_reaction_balances
 
   subroutine load_reaches_equilibrium()
     type(particles_t) :: p

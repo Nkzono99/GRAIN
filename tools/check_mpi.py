@@ -149,6 +149,14 @@ interval = 2
             rows = (root / f"{name}-1/wheel.csv").read_text().splitlines(keepends=True)
             assert (root / f"{name}-continued/wheel.csv").read_text() == rows[0] + "".join(rows[27:])
 
+        # Rigid clumps, with or without a wheel, run on one rank.
+        shape = root / "sphere.clump"
+        shape.write_text("GRAINCLUMP1\n1\n4.1887902047863905 1.6755160819145563 1.6755160819145563 "
+                         "1.6755160819145563 1\n0 0 0 1\n")
+        clumps = example.with_name("wheel.toml").read_text().replace(
+            "density = 3000", f'density = 3000\nshape_file = "{shape}"').replace("[rolling]\nfriction = 0.1\n", "")
+        run(root / "wheel-clumps", 2, clumps, expect_error="MPI runs currently require spherical particles")
+
         # With four ranks and two particles, the first nonempty range is off root.
         coincident = config.replace("[265.1e-6, 100e-6, 34.99e-6]", "[34.9e-6, 100e-6, 34.99e-6]")
         run(root / "coincident", 4, coincident, expect_error="Coincident particle centers")
