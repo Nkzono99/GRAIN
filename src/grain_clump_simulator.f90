@@ -22,6 +22,8 @@ module grain_clump_simulator
   implicit none
   private
   public :: run_clumps
+  ! Largest body count for the n**2 body-pair contact mask (see rebuild_proxies).
+  integer, parameter :: mask_bodies = 1000
 contains
   subroutine run_clumps(cfg,error)
     type(config_t), intent(in) :: cfg
@@ -414,7 +416,9 @@ contains
       x=0; v=0; w=0
       call initialize_particles(beads,1.0_dp,1.0_dp,x,v,w)
       allocate(beads%owner(size(x,2)))
-      allocate(beads%owner_neighbors(n,n))
+      ! The body-pair mask costs n**2 per force evaluation; large beds rely on
+      ! the bead cells alone. Both find the same contacts in the same order.
+      if (n <= mask_bodies) allocate(beads%owner_neighbors(n,n))
       allocate(beads%owner_radius(n))
       beads%owner_radius=bodies%radius(:n)
       do i=1,n
@@ -451,15 +455,17 @@ contains
       end if
       ! Exact broad phase: disjoint body bounds cannot have member contacts.
       ! This avoids repeating periodic-image arithmetic for every distant bead pair.
-      beads%owner_neighbors=.false.
-      do b=1,n
-        do c=b+1,n
-          call minimum_image(bodies,cfg%domain,b,c,separation,shift,key)
-          cutoff=shapes(shape_id(b))%bound*bodies%radius(b)+shapes(shape_id(c))%bound*bodies%radius(c)
-          beads%owner_neighbors(b,c)=sum(separation**2)<=cutoff**2
-          beads%owner_neighbors(c,b)=beads%owner_neighbors(b,c)
+      if (allocated(beads%owner_neighbors)) then
+        beads%owner_neighbors=.false.
+        do b=1,n
+          do c=b+1,n
+            call minimum_image(bodies,cfg%domain,b,c,separation,shift,key)
+            cutoff=shapes(shape_id(b))%bound*bodies%radius(b)+shapes(shape_id(c))%bound*bodies%radius(c)
+            beads%owner_neighbors(b,c)=sum(separation**2)<=cutoff**2
+            beads%owner_neighbors(c,b)=beads%owner_neighbors(b,c)
+          end do
         end do
-      end do
+      end if
       do i=1,n
         bodies%omega(:,i)=rigid_omega(bodies%orientation(:,i),momentum(:,i),principal(:,i))
         r=rotation_matrix(bodies%orientation(:,i))
