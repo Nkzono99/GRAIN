@@ -1,6 +1,7 @@
 ! SPDX-License-Identifier: MPL-2.0
 module grain_config
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+  use, intrinsic :: iso_fortran_env, only: int32
   use grain_kinds, only: dp, i64
   use grain_domain, only: domain_t
   use grain_contact_law, only: contact_model_t
@@ -11,7 +12,8 @@ module grain_config
   use grain_vibration, only: vibration_t, vibration_end
   use grain_tribocharging, only: tribocharging_t
   use grain_wheel, only: wheel_outer_radius, wheel_floor_clearance
-  use tomlf, only: toml_table, toml_array, toml_key, toml_error, toml_parse, toml_serialize, get_value, toml_len => len
+  use tomlf, only: toml_table, toml_array, toml_key, toml_error, toml_parse, toml_serialize, get_value, set_value, &
+    toml_len => len
   implicit none
   private
   public :: config_t, read_config, parse_config
@@ -65,15 +67,28 @@ contains
     type(toml_error), allocatable :: parse_error
     character(len=512) :: message
     integer :: unit, stat, slash, i
-    character(len=:), allocatable :: shape_path
+    integer(i64) :: bytes
+    character(len=:), allocatable :: shape_path, source
 
-    open(newunit=unit, file=filename, status='old', action='read', iostat=stat, iomsg=message)
+    ! Read the whole file at once: toml-f's line-by-line unit reader grows its
+    ! buffer quadratically, which takes minutes for 1e5 explicit positions.
+    open(newunit=unit, file=filename, status='old', action='read', access='stream', form='unformatted', &
+      iostat=stat, iomsg=message)
+    if (stat == 0) inquire(unit=unit, size=bytes, iostat=stat, iomsg=message)
+    if (stat == 0 .and. (bytes < 0 .or. bytes > huge(0))) then
+      stat = 1
+      message = 'unsupported file size'
+    end if
+    if (stat == 0) then
+      allocate(character(len=int(bytes)) :: source)
+      if (bytes > 0) read(unit, iostat=stat, iomsg=message) source
+      close(unit)
+    end if
     if (stat /= 0) then
       error = 'Cannot read '//filename//': '//trim(message)
       return
     end if
-    call toml_parse(table, unit, parse_error)
-    close(unit)
+    call toml_parse(table, source, parse_error)
     if (allocated(parse_error)) then
       error = 'Invalid TOML in '//filename//': '//parse_error%message
       return
@@ -397,8 +412,90 @@ contains
     call table%delete('wheel')
     call get_value(table,'run',section)
     call section%delete('steps')
+    call digest_long_arrays(table, config)
     config%signature = toml_serialize(table)
   end subroutine decode_config
+
+  ! toml-f serializes in quadratic time, so long explicit particle arrays enter
+  ! the signature as their length and a hash of the parsed values. Inputs up to
+  ! 2000 rows keep their exact text (as in earlier checkpoints).
+  subroutine digest_long_arrays(table, config)
+    type(toml_table), intent(inout) :: table
+    type(config_t), intent(in) :: config
+    integer, parameter :: longest = 2000
+    type(toml_table), pointer :: section
+
+    if (.not. allocated(config%positions)) return
+    if (size(config%positions, 2) <= longest) return
+    call get_value(table, 'particles', section)
+    if (.not. associated(section)) return
+    call replace('positions', real_digest(reshape(config%positions, [size(config%positions)])))
+    if (allocated(config%velocities)) &
+      call replace('velocities', real_digest(reshape(config%velocities, [size(config%velocities)])))
+    if (allocated(config%angular_velocities)) call replace('angular_velocities', &
+      real_digest(reshape(config%angular_velocities, [size(config%angular_velocities)])))
+    if (allocated(config%orientations)) &
+      call replace('orientations', real_digest(reshape(config%orientations, [size(config%orientations)])))
+    if (allocated(config%radii)) call replace('radii', real_digest(config%radii))
+    if (allocated(config%shape_ids)) call replace('shape_ids', integer_digest(config%shape_ids))
+  contains
+    subroutine replace(key, text)
+      character(len=*), intent(in) :: key, text
+
+      if (.not. section%has_key(key)) return
+      call section%delete(key)
+      call set_value(section, key, text)
+    end subroutine replace
+  end subroutine digest_long_arrays
+
+  ! Count and two polynomial hashes (moduli below 2**31) of 32-bit words.
+  function real_digest(values) result(text)
+    real(dp), intent(in) :: values(:)
+    character(len=:), allocatable :: text
+    integer(int32) :: halves(2)
+    integer(i64) :: hashes(2)
+    integer :: k, m
+
+    hashes = 0
+    do k = 1, size(values)
+      halves = transfer(values(k), halves)
+      do m = 1, 2
+        call mix(hashes, iand(int(halves(m), i64), 4294967295_i64))
+      end do
+    end do
+    text = digest_text(size(values), hashes)
+  end function real_digest
+
+  function integer_digest(values) result(text)
+    integer, intent(in) :: values(:)
+    character(len=:), allocatable :: text
+    integer(i64) :: hashes(2)
+    integer :: k
+
+    hashes = 0
+    do k = 1, size(values)
+      call mix(hashes, iand(int(values(k), i64), 4294967295_i64))
+    end do
+    text = digest_text(size(values), hashes)
+  end function integer_digest
+
+  pure subroutine mix(hashes, word)
+    integer(i64), intent(inout) :: hashes(2)
+    integer(i64), intent(in) :: word
+
+    hashes(1) = modulo(hashes(1)*1000003_i64+word, 2147483647_i64)
+    hashes(2) = modulo(hashes(2)*1000033_i64+word, 2147483629_i64)
+  end subroutine mix
+
+  function digest_text(count, hashes) result(text)
+    integer, intent(in) :: count
+    integer(i64), intent(in) :: hashes(2)
+    character(len=:), allocatable :: text
+    character(len=64) :: buffer
+
+    write(buffer, '(a,i0,a,z8.8,z8.8)') 'digest:', count, ':', hashes
+    text = trim(buffer)
+  end function digest_text
 
   subroutine read_vibration_settings(table,config,error)
     type(toml_table), intent(inout) :: table

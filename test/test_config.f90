@@ -151,6 +151,7 @@ program test_config
   call reject(valid//'[checkpoint]'//nl//'file = "state.bin"'//nl//'resume = true', 'checkpoint.resume')
 
   call wheel_settings()
+  call long_arrays_are_digested()
 
   call read_config('examples/free_fall.toml', config, error)
   call success()
@@ -273,6 +274,48 @@ contains
     call reject(rolling//'[output]'//nl//'wheel_file = "w.csv"'//nl//'[checkpoint]'//nl//'file = "w.csv"', &
       'checkpoint.file')
   end subroutine wheel_settings
+
+  ! Explicit arrays over 2000 rows enter the restart signature as a digest.
+  subroutine long_arrays_are_digested()
+    character(len=:), allocatable :: long, short, changed, signature
+
+    long = explicit(2001, 0)
+    call parse_config(long, config, error)
+    call success()
+    call check(size(config%positions, 2) == 2001, 'all long positions are read')
+    call check(index(config%signature, 'digest:6003:') > 0, 'long positions are digested')
+    call check(index(config%signature, '2001e-6') == 0, 'long positions are not serialized')
+    signature = config%signature
+    call parse_config(long, config, error)
+    call check(config%signature == signature, 'digest is reproducible')
+    changed = explicit(2001, 1000)
+    call parse_config(changed, config, error)
+    call success()
+    call check(config%signature /= signature, 'one changed position changes the digest')
+    short = explicit(2000, 0)
+    call parse_config(short, config, error)
+    call success()
+    call check(index(config%signature, 'digest') == 0 .and. index(config%signature, '2000e-6') > 0, &
+      'short arrays keep their text')
+  end subroutine long_arrays_are_digested
+
+  function explicit(n, moved) result(source)
+    integer, intent(in) :: n, moved
+    character(len=:), allocatable :: source
+    character(len=48) :: item
+    integer :: i
+
+    source = run//'[particles]'//nl//'radius = 1e-7'//nl//'density = 3000'//nl//'positions = ['
+    do i = 1, n
+      if (i == moved) then
+        write(item, '("[",i0,"e-6, 1e-9, 0.001],")') i
+      else
+        write(item, '("[",i0,"e-6, 0, 0.001],")') i
+      end if
+      source = source//trim(item)
+    end do
+    source = source//']'//nl
+  end function explicit
 
   subroutine success()
     if (allocated(error)) print '(a)', error

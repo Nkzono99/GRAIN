@@ -495,6 +495,46 @@ file = "state.bin"
         lines = (reference / "wheel.csv").read_text().splitlines(keepends=True)
         self.assertEqual((continued / "wheel.csv").read_text(), lines[0] + "".join(lines[11:]))
 
+    def test_large_explicit_input_restarts(self):
+        # Over 2000 explicit rows, the restart signature hashes the arrays instead of their text.
+        spacing = 2.001e-4
+        centers = [((i+.5)*spacing, (j+.5)*spacing, 1e-4+k*spacing)
+                   for k in range(16) for j in range(12) for i in range(12)]
+
+        def source(steps, moved=None, checkpoint=""):
+            positions = [f"[{x + (1e-9 if n == moved else 0.0)}, {y}, {z}]" for n, (x, y, z) in enumerate(centers)]
+            return f"""[run]
+dt = 1e-7
+steps = {steps}
+[domain]
+lengths = [{12*spacing}, {12*spacing}, 0]
+periodic_axes = ["x", "y"]
+floor_offset = 0.0
+[particles]
+radius = 1e-4
+density = 3000
+positions = [{", ".join(positions)}]
+[material]
+young_modulus = 1e8
+[contact]
+normal = "hertz"
+restitution = 0.5
+friction = 0.5
+[output]
+particles_file = "particles.csv"
+{checkpoint}"""
+
+        self.config.write_text(source(4))
+        self.invoke(self.config)
+        expected = self.output.read_bytes()
+        self.config.write_text(source(2, checkpoint='[checkpoint]\nfile = "state.bin"\n'))
+        self.invoke(self.config)
+        self.config.write_text(source(4, checkpoint='[checkpoint]\nrestart = "state.bin"\n'))
+        self.invoke(self.config)
+        self.assertEqual(self.output.read_bytes(), expected)
+        self.config.write_text(source(4, moved=1000, checkpoint='[checkpoint]\nrestart = "state.bin"\n'))
+        self.assertIn("settings differ", self.invoke(self.config, success=False).stderr)
+
     def test_wheel_rejections(self):
         cases = [
             ("speed = 0.1", "speed = -0.1", "wheel.speed"),
