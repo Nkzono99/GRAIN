@@ -333,8 +333,7 @@ contains
       if (domain%wheel%enabled) then
         ! After the floor: the rim (j = -1), then grouser k (j = -1-k). Each part
         ! keeps its own history, so a sphere in a rim-grouser corner has two contacts.
-        reach = particles%radius(i)
-        if (wheel_work > 0) reach = reach+jkr_gap(particles%radius(i), wall_young, wheel_work)
+        reach = particles%radius(i)+domain%wheel%reach_margin
         if (wheel_near(domain%wheel, domain%lengths, domain%periodic, particles%position(:, i), reach)) then
           do part = 1, wheel_parts(domain%wheel)
             call wheel_part_geometry(domain%wheel, domain%lengths, domain%periodic, part, particles%position(:, i), &

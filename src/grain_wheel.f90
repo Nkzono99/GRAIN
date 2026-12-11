@@ -29,6 +29,9 @@ module grain_wheel
     logical :: load_mode = .false.
     real(dp) :: load = 0.0_dp, mass = 0.0_dp
     real(dp) :: initial_center(3) = 0.0_dp, initial_angle = 0.0_dp
+    ! Largest separation beyond contact at which a wheel contact can persist
+    ! (JKR); the search and the reaction look this far beyond each radius.
+    real(dp) :: reach_margin = 0.0_dp
     ! State at the current integer time. step counts the steps since the wheel
     ! was placed; turns counts the periodic x crossings of the center.
     integer(i64) :: step = 0_i64, turns = 0_i64
@@ -81,17 +84,23 @@ contains
     end do
   end subroutine wheel_offset
 
-  ! False when no wheel part lies within reach of the point.
+  ! False when no wheel part lies within reach of the point. Most spheres of a
+  ! bed fail the bounding box around the axis before any further arithmetic.
   pure logical function wheel_near(wheel, lengths, periodic, position, reach) result(near)
     type(wheel_t), intent(in) :: wheel
     real(dp), intent(in) :: lengths(3), position(3), reach
     logical, intent(in) :: periodic(3)
-    real(dp) :: offset(3)
+    real(dp) :: offset(3), limit
     integer :: shift(3)
 
     call wheel_offset(wheel, lengths, periodic, position, offset, shift)
-    near = hypot(offset(1), offset(3)) < wheel_outer_radius(wheel)+reach
-    if (wheel%width > 0) near = near .and. abs(offset(2)) < wheel%width/2+reach
+    limit = wheel_outer_radius(wheel)+reach
+    near = .false.
+    if (abs(offset(1)) >= limit .or. abs(offset(3)) >= limit) return
+    if (wheel%width > 0) then
+      if (abs(offset(2)) >= wheel%width/2+reach) return
+    end if
+    near = hypot(offset(1), offset(3)) < limit
   end function wheel_near
 
   ! Distance from a sphere center to wheel part `part` (1: rim, 1+k: grouser k),
@@ -371,27 +380,39 @@ contains
   end subroutine end_wheel_step
 
   ! Reaction of the current contact forces on the wheel, summed in contact
-  ! order. The contact list and its forces are the same on every rank.
-  subroutine wheel_reaction(wheel, lengths, particles, contacts)
+  ! order. The contact list and its forces are the same on every rank. Only
+  ! the rows of spheres the search could pair with the wheel (the same reach,
+  ! the same positions) are read; wheel contacts end each row.
+  subroutine wheel_reaction(wheel, lengths, periodic, particles, contacts)
     type(wheel_t), intent(inout) :: wheel
     real(dp), intent(in) :: lengths(3)
+    logical, intent(in) :: periodic(3)
     type(particles_t), intent(in) :: particles
     type(contacts_t), intent(in) :: contacts
     real(dp) :: force(3), lever(3)
-    integer :: k
+    integer :: i, k, first
 
     wheel%force = 0
     wheel%torque = 0
     wheel%contacts = 0
-    do k = 1, contacts%n
-      if (contacts%item(k)%j >= 0) cycle
-      associate (contact => contacts%item(k))
-        force = contact%fn*contact%normal+contact%ft
-        lever = wheel_lever(wheel, lengths, particles%position(:, contact%i), contact%shift, contact%arm_i, contact%normal)
-        wheel%force = wheel%force-force
-        wheel%torque = wheel%torque-cross(lever, force)-contact%mr
-        wheel%contacts = wheel%contacts+1
-      end associate
+    if (contacts%n == 0 .or. .not. allocated(contacts%row)) return
+    do i = 1, size(particles%id)
+      if (.not. wheel_near(wheel, lengths, periodic, particles%position(:, i), &
+        particles%radius(i)+wheel%reach_margin)) cycle
+      first = contacts%row(i+1)
+      do while (first > contacts%row(i))
+        if (contacts%item(first-1)%j >= 0) exit
+        first = first-1
+      end do
+      do k = first, contacts%row(i+1)-1
+        associate (contact => contacts%item(k))
+          force = contact%fn*contact%normal+contact%ft
+          lever = wheel_lever(wheel, lengths, particles%position(:, i), contact%shift, contact%arm_i, contact%normal)
+          wheel%force = wheel%force-force
+          wheel%torque = wheel%torque-cross(lever, force)-contact%mr
+          wheel%contacts = wheel%contacts+1
+        end associate
+      end do
     end do
   end subroutine wheel_reaction
 

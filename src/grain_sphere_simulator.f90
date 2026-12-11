@@ -140,7 +140,7 @@ contains
       if (allocated(error)) return
       call update_forces(particles, moving_domain, model, contacts, 0.0_dp, error)
       if (allocated(error)) return
-      if (wheel) call wheel_reaction(moving_domain%wheel, config%domain%lengths, particles, contacts)
+      if (wheel) call wheel_reaction(moving_domain%wheel, config%domain%lengths, config%domain%periodic, particles, contacts)
       if (len(config%restart_file) > 0) return
       ! Contacts already present at initialization take part in charge exchange.
       if (charging) call tribocharge_step(charging_state, 0_i64, particles, contacts, config%domain, error)

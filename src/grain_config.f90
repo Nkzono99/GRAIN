@@ -736,6 +736,7 @@ contains
         error = 'domain.lengths y must exceed wheel.width plus four particle radii (unique wheel image).'
       end if
       if (allocated(error)) return
+      w%reach_margin = gap
       w%enabled = .true.
       w%center = w%initial_center
       w%angle = w%initial_angle

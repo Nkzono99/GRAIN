@@ -101,7 +101,7 @@ contains
     call update_forces(particles, domain, model, contacts, dt, error, vhalf, whalf)
     if (allocated(error)) return
     if (domain%wheel%enabled) then
-      call wheel_reaction(domain%wheel, domain%lengths, particles, contacts)
+      call wheel_reaction(domain%wheel, domain%lengths, domain%periodic, particles, contacts)
       call end_wheel_step(domain%wheel, dt)
     end if
     particles%velocity = vhalf
@@ -109,6 +109,6 @@ contains
     call kick(particles, 0.5_dp * dt)
     call update_forces(particles, domain, model, contacts, 0.0_dp, error, reuse_geometry=.true.)
     if (allocated(error)) return
-    if (domain%wheel%enabled) call wheel_reaction(domain%wheel, domain%lengths, particles, contacts)
+    if (domain%wheel%enabled) call wheel_reaction(domain%wheel, domain%lengths, domain%periodic, particles, contacts)
   end subroutine step_dem
 end module grain_integrator
