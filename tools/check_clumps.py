@@ -375,5 +375,174 @@ work_of_adhesion=0.01
         self.assertIn("only to rigid clumps", sphere)
 
 
+# Two beads of radius 0.5 along the body y axis (a dumbbell of unit equivalent scale).
+VOLUME = 2 * 4 * np.pi / 3 * 0.125
+DUMBBELL = (f"GRAINCLUMP1\n2\n{VOLUME!r} {0.35*VOLUME!r} {0.1*VOLUME!r} {0.35*VOLUME!r} 1.0\n"
+            "0 -0.5 0 0.5\n0 0.5 0 0.5\n")
+SPHERE = f"GRAINCLUMP1\n1\n{4*np.pi/3!r} {8*np.pi/15!r} {8*np.pi/15!r} {8*np.pi/15!r} 1\n0 0 0 1\n"
+
+
+class WheelOnClumps(unittest.TestCase):
+    """A wheel of radius 30 (unit-scale bodies, E = 1e5) on sphere clumps."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+
+    def run_wheel(self, name, shape, positions, wheel, steps=500, gravity=-1.62, floor=False, lengths=(100.0, 6.0),
+                  checkpoint="", success=True, extra="", directory=None):
+        directory = directory or self.root / name
+        directory.mkdir(exist_ok=True)
+        if shape is not None:
+            (directory / "shape.clump").write_text(shape)
+        config = f"""[run]
+dt = 1e-3
+steps = {steps}
+[domain]
+gravity = [0.0, 0.0, {gravity}]
+lengths = [{lengths[0]}, {lengths[1]}, 0.0]
+periodic_axes = ["x", "y"]
+{"floor_offset = 0.0" if floor else ""}
+[particles]
+radius = 1.0
+density = 1.0
+positions = {positions}
+{'shape_file = "shape.clump"' if shape is not None else ""}
+[material]
+young_modulus = 1e5
+poisson_ratio = 0.25
+[contact]
+normal = "hertz"
+restitution = 0.5
+friction = 0.5
+{extra}
+[output]
+particles_file = "particles.csv"
+contacts_file = "contacts.csv"
+summary_file = "summary.json"
+"""
+        if wheel is not None:
+            config += 'wheel_file = "wheel.csv"\nwheel_interval = 100\n[wheel]\nradius = 30.0\n' + wheel
+        config += checkpoint
+        (directory / "grain.toml").write_text(config)
+        result = subprocess.run([EXE, directory / "grain.toml"], capture_output=True, text=True)
+        if not success:
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            return result.stderr
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return directory
+
+    @staticmethod
+    def table(path):
+        with Path(path).open() as stream:
+            return list(csv.DictReader(stream))
+
+    def test_one_member_clump_matches_sphere_on_spinning_wheel(self):
+        wheel = "center = [50.0, 3.0, 0.0]\nspeed = 0.0\nangular_velocity = 0.05\n"
+        sphere = self.run_wheel("sphere", None, "[[50.0, 3.0, 31.0]]", wheel)
+        clump = self.run_wheel("clump", SPHERE, "[[50.0, 3.0, 31.0]]", wheel)
+        a, b = self.table(sphere / "particles.csv")[0], self.table(clump / "particles.csv")[0]
+        for key in a:
+            self.assertAlmostEqual(float(a[key]), float(b[key]), delta=1e-9, msg=key)
+        # The surface moves +x on top (omega R = 1.5) and drags the body forward.
+        self.assertGreater(float(b["vx"]), 0.3)
+        for row_a, row_b in zip(self.table(sphere / "wheel.csv"), self.table(clump / "wheel.csv")):
+            for key in ("fx_n", "fz_n", "torque_y_n_m", "fz_mean_n"):
+                self.assertAlmostEqual(float(row_a[key]), float(row_b[key]),
+                                       delta=1e-8*abs(float(row_a["fz_n"])) + 1e-15, msg=key)
+
+    def test_spinning_wheel_drags_a_clump_from_below(self):
+        wheel = "center = [50.0, 3.0, 0.0]\nspeed = 0.0\nangular_velocity = 0.05\n"
+        directory = self.run_wheel("below", DUMBBELL, "[[50.0, 3.0, -30.5]]", wheel, gravity=1.62)
+        body = self.table(directory / "particles.csv")[0]
+        last = self.table(directory / "wheel.csv")[-1]
+        # The bottom surface moves -x: the body follows it and pushes the wheel forward.
+        self.assertLess(float(body["vx"]), -0.3)
+        self.assertGreater(float(last["fx_n"]), 0.0)
+        self.assertLess(float(last["torque_y_n_m"]), 0.0)
+        self.assertEqual(int(last["contacts"]), 2)
+
+    def test_clump_rests_on_the_rim_and_on_a_grouser(self):
+        weight = 1.62 * VOLUME
+        cases = [("rim", "center = [50.0, 3.0, 0.0]\nspeed = 0.0\nangular_velocity = 0.0\n",
+                  "[[50.0, 3.0, 30.5]]", -1),
+                 ("grouser", "center = [50.0, 3.0, 0.0]\nspeed = 0.0\nangular_velocity = 0.0\ngrousers = 4\n"
+                  "grouser_height = 3.0\ngrouser_thickness = 1.0\ninitial_angle = 4.71238898038469\n",
+                  "[[50.0, 3.0, 33.5]]", -5)]
+        for name, wheel, position, part in cases:
+            with self.subTest(part=name):
+                directory = self.run_wheel(name, DUMBBELL, position, wheel, steps=5000)
+                contacts = self.table(directory / "contacts.csv")
+                self.assertEqual([int(row["j"]) for row in contacts], [part, part])
+                last = self.table(directory / "wheel.csv")[-1]
+                self.assertAlmostEqual(float(last["fz_n"]) / weight, -1.0, delta=1e-6)
+                self.assertAlmostEqual(float(last["fx_n"]), 0.0, delta=1e-12)
+                body = self.table(directory / "particles.csv")[0]
+                self.assertLess(abs(float(body["vz"])), 1e-6)
+                self.assertAlmostEqual(float(body["x"]), 50.0, delta=1e-9)
+
+    def test_load_mode_on_clumps(self):
+        weight = 1.62 * VOLUME
+        load = 10 * weight
+        wheel = (f"center = [50.0, 3.0, 31.0]\nspeed = 0.0\nangular_velocity = 0.0\nvertical = \"load\"\n"
+                 f"load = {load!r}\nmass = {load/1.62!r}\n")
+        directory = self.run_wheel("load", DUMBBELL, "[[50.0, 1.5, 0.5], [50.0, 4.5, 0.5]]", wheel, steps=20000,
+                                   floor=True)
+        last = self.table(directory / "wheel.csv")[-1]
+        self.assertAlmostEqual(float(last["fz_mean_n"]) / load, 1.0, delta=1e-3)
+        self.assertLess(abs(float(last["vz_m_s"])), 1e-4)
+        self.assertLess(float(last["z_m"]), 31.0)
+        self.assertEqual(int(last["contacts"]), 4)
+
+    def bed(self):
+        return "[" + ", ".join(f"[{35.0 + 3*i}, 3.0, 0.5]" for i in range(10)) + "]"
+
+    def test_restart_and_a_wheel_on_a_clump_bed_checkpoint(self):
+        # The wheel spins in place; its grousers sweep through the row of dumbbells (one starts
+        # 0.26 above the dumbbell at x = 47) and reach 0.5 above the floor at the bottom.
+        wheel = ("center = [40.0, 3.0, 31.0]\nspeed = 0.0\nangular_velocity = 1.0\nstart_time = 0.2\n"
+                 "ramp_time = 0.2\ngrousers = 6\ngrouser_height = 0.5\ngrouser_thickness = 0.5\n"
+                 "initial_angle = 0.3\n")
+        options = dict(floor=True)
+        reference = self.run_wheel("reference", DUMBBELL, self.bed(), wheel, steps=2000, **options)
+        rows = (reference / "wheel.csv").read_text().splitlines(keepends=True)
+        # Grouser strikes are short: the rows between them show them through the interval means.
+        table = self.table(reference / "wheel.csv")
+        self.assertGreaterEqual(sum(int(row["contacts"]) > 0 for row in table), 1)
+        self.assertGreaterEqual(sum(float(row["fz_mean_n"]) != 0.0 for row in table), 2)
+        self.run_wheel("part", DUMBBELL, self.bed(), wheel, steps=1000, checkpoint='[checkpoint]\nfile = "state.bin"\n',
+                       **options)
+        continued = self.run_wheel("continued", DUMBBELL, self.bed(), wheel, steps=2000,
+                                   checkpoint='[checkpoint]\nrestart = "../part/state.bin"\n', **options)
+        for name in ("particles.csv", "contacts.csv", "summary.json"):
+            self.assertEqual((continued / name).read_bytes(), (reference / name).read_bytes(), name)
+        self.assertEqual((continued / "wheel.csv").read_text(), rows[0] + "".join(rows[12:]))
+        # A clump bed settled without a wheel receives one at its checkpoint step.
+        self.run_wheel("bed", DUMBBELL, self.bed(), None, steps=500, checkpoint='[checkpoint]\nfile = "bed.bin"\n',
+                       **options)
+        added = self.run_wheel("added", DUMBBELL, self.bed(), wheel, steps=800,
+                               checkpoint='[checkpoint]\nrestart = "../bed/bed.bin"\n', **options)
+        self.assertEqual([int(row["step"]) for row in self.table(added / "wheel.csv")], [500, 600, 700, 800])
+        error = self.run_wheel("bare", DUMBBELL, self.bed(), None, steps=2000, success=False,
+                               checkpoint='[checkpoint]\nrestart = "../part/state.bin"\n', **options)
+        self.assertIn("contains a wheel", error)
+        changed = wheel.replace("angular_velocity = 1.0", "angular_velocity = 1.1")
+        error = self.run_wheel("changed", DUMBBELL, self.bed(), changed, steps=2000, success=False,
+                               checkpoint='[checkpoint]\nrestart = "../part/state.bin"\n', **options)
+        self.assertIn("[wheel] settings differ", error)
+
+    def test_wheel_rejections_for_bodies(self):
+        wheel = "center = [33.0, 3.0, 0.0]\nspeed = 0.0\nangular_velocity = 0.0\n"
+        error = self.run_wheel("levelset", "GRAINLS1", "[[33.0, 3.0, 31.0]]", wheel, success=False)
+        self.assertIn("level-set bodies are not implemented", error)
+        big = "GRAINCLUMP1\n1\n4.18879 1.67 1.67 1.67 2.0\n0 0 0 2.0\n"
+        error = self.run_wheel("big", big, "[[33.0, 3.0, 33.0]]", wheel, lengths=(66.0, 10.0), success=False)
+        self.assertIn("four bead radii", error)
+        error = self.run_wheel("rolling", DUMBBELL, "[[33.0, 3.0, 31.0]]", wheel, success=False,
+                               extra="[rolling]\nfriction = 0.1")
+        self.assertIn("rolling", error)
+
+
 if __name__ == "__main__":
     unittest.main()
