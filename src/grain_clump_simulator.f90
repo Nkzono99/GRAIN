@@ -14,11 +14,13 @@ module grain_clump_simulator
   use grain_deposition, only: deposition_t,deposition_state_t,initialize_deposition,insert_rain,uniform,check_settling
   use grain_rigid, only: clump_shape_t,read_clump,rotation_matrix,rigid_omega,rigid_drift
   use grain_vectors, only: cross
-  use grain_io, only: diagnostics_file_t,write_particles_csv,write_contacts_csv,write_summary
+  use grain_io, only: diagnostics_file_t,wheel_file_t,write_particles_csv,write_contacts_csv,write_summary
   use grain_checkpoint, only: write_snapshot, write_rigid_checkpoint, read_rigid_checkpoint, checkpoint_shape_identity
   use grain_vibration, only: box_motion,vibration_end
   use grain_levelset, only: levelset_shape_t,levelset_settings_t,patches_t,is_levelset_file,read_levelset, &
     levelset_forces,write_patches_csv
+  use grain_wheel, only: place_wheel,begin_wheel_step,end_wheel_step,wheel_reaction,sample_wheel, &
+    wheel_floor_clearance,wheel_outer_radius
   implicit none
   private
   public :: run_clumps
@@ -44,6 +46,10 @@ contains
     ! Active contact model: adhesion stays off until settle_then_adhere switches it on.
     type(contact_model_t) :: model
     type(diagnostics_file_t) :: diagnostics
+    ! The wheel acts on the beads like on spheres; contact_domain carries its state.
+    type(wheel_file_t) :: wheel_file
+    logical :: wheel, wheel_restored
+    real(dp) :: largest_bead
     integer :: n,i,a,k,j,axis,h,ns,ntotal
     integer(i64) :: completed
     integer(i64), allocatable :: shape_identity(:,:)
@@ -73,6 +79,8 @@ contains
       return
     end if
     ns=max(1,size(cfg%shape_files))
+    wheel = cfg%domain%wheel%enabled
+    wheel_restored = .false.
     restarting = len(cfg%restart_file) > 0
     checkpointing = len(cfg%checkpoint_file) > 0
     if (restarting .or. checkpointing) allocate(shape_identity(2,ns))
@@ -90,6 +98,12 @@ contains
         end if
       end if
       if (h==1) levelset=is_levelset_file(path)
+      ! Level-set contacts sample surface nodes against a static floor with cached
+      ! node lists; a moving wheel would need its own node search and wall velocity.
+      if (levelset .and. wheel) then
+        error='[wheel] supports spheres and sphere clumps (GRAINCLUMP1); level-set bodies are not implemented.'
+        return
+      end if
       if (is_levelset_file(path) .neqv. levelset) then
         error='Do not mix level-set (GRAINLS1) and clump (GRAINCLUMP1) shapes in one run.'
         return
@@ -125,6 +139,7 @@ contains
       error='[levelset] requires level-set (GRAINLS1) shape files.'
       return
     end if
+
     lset=levelset_settings_t(cfg%levelset_patch_ratio,cfg%levelset_contact_radius_ratio,cfg%levelset_search_margin, &
       cfg%levelset_list_skin)
     bound=maxval(shapes%bound)
@@ -150,6 +165,29 @@ contains
         return
       end if
     end do
+    if (wheel) then
+      ! One wheel image per bead, as for spheres: the largest bead sets the envelope.
+      scale=cfg%radius
+      if (size(cfg%radii)>0) scale=maxval(cfg%radii)
+      largest_bead=0
+      do h=1,ns
+        largest_bead=max(largest_bead,maxval(shapes(h)%radius))
+      end do
+      largest_bead=largest_bead*scale
+      if (cfg%domain%periodic(1) .and. cfg%domain%lengths(1) <= &
+          2*wheel_outer_radius(cfg%domain%wheel)+4*largest_bead) then
+        error='domain.lengths x must exceed the wheel diameter including grousers plus four bead radii.'
+        return
+      end if
+      if (cfg%domain%periodic(2) .and. cfg%domain%wheel%width > 0 .and. &
+          cfg%domain%lengths(2) <= cfg%domain%wheel%width+4*largest_bead) then
+        error='domain.lengths y must exceed wheel.width plus four bead radii.'
+        return
+      end if
+    end if
+    contact_domain=cfg%domain
+    contact_domain%gravity=0
+    if (wheel) call place_wheel(contact_domain%wheel,cfg%domain%lengths,cfg%domain%periodic)
     generated=cfg%deposition%mode /= 'explicit'
     source=cfg%deposition
     source%radius_min=source%radius_min*bound
@@ -161,6 +199,10 @@ contains
       if (levelset) then
         call read_rigid_checkpoint(cfg%restart_file,cfg%signature,max(1,shapes(shape_id)%n),completed,bodies, &
           momentum,state,shape_identity,contacts,error,patches)
+      else if (wheel) then
+        call read_rigid_checkpoint(cfg%restart_file,cfg%signature,shapes(shape_id)%n,completed,bodies, &
+          momentum,state,shape_identity,contacts,error,wheel=contact_domain%wheel, &
+          wheel_signature=cfg%wheel_signature,wheel_found=wheel_restored)
       else
         call read_rigid_checkpoint(cfg%restart_file,cfg%signature,shapes(shape_id)%n,completed,bodies, &
           momentum,state,shape_identity,contacts,error)
@@ -201,22 +243,29 @@ contains
     if (allocated(error)) return
     call box_motion(cfg%vibration,completed*cfg%dt,box_x,box_v,box_a)
     gravity_now=cfg%domain%gravity-box_a
-    if (restarting) then
+    if (restarting .and. (wheel_restored .or. .not. wheel)) then
       ! The checkpoint contains the force and torque for the next half kick.
       ! Refresh only derived kinematics and leave saved contact histories alone.
       call update_proxies()
     else
+      ! A wheel placed on a bed checkpoint adds its contacts to the saved ones.
       call forces(0.0_dp)
     end if
     if (allocated(error)) return
     ready_time = vibration_end(cfg%vibration)
     if (cfg%resuming) then
       call diagnostics%open(cfg%diagnostics_file, rigid=.true., error=error, keep_through=completed)
+      if (wheel .and. .not. allocated(error)) call wheel_file%open(cfg%wheel_file, error, keep_through=completed)
     else
       call diagnostics%open(cfg%diagnostics_file, rigid=.true., error=error)
+      if (wheel .and. .not. allocated(error)) call wheel_file%open(cfg%wheel_file, error)
     end if
+    ! A wheel placed by this run records its starting state.
+    if (wheel .and. .not. wheel_restored .and. .not. allocated(error)) &
+      call wheel_file%append(completed, real(completed, dp)*cfg%dt, contact_domain%wheel, cfg%domain%lengths, error)
     if (.not. allocated(error)) call evolve()
     call diagnostics%close(error)
+    call wheel_file%close(error)
     if (allocated(error)) return
     if (cfg%snapshot_interval>0) then
       call write_snapshot(cfg%snapshot_prefix,completed,cfg%dt,bodies,error)
@@ -226,6 +275,13 @@ contains
     if (.not. ieee_is_finite(kinetic) .or. any(.not. ieee_is_finite(bodies%orientation))) then
       error='Non-finite rigid clump state; reduce dt.'
       return
+    end if
+    if (wheel) then
+      if (any(.not. ieee_is_finite([contact_domain%wheel%center, contact_domain%wheel%velocity, &
+          contact_domain%wheel%force, contact_domain%wheel%torque]))) then
+        error='Non-finite wheel state; check the wheel load, mass and dt.'
+        return
+      end if
     end if
     if (checkpointing) then
       call save_checkpoint(completed)
@@ -248,8 +304,15 @@ contains
     if (state%converged) status='converged'
     k=contacts%n
     if (levelset) k=patches%n
-    if (len(cfg%summary_file)>0) call write_summary(cfg%summary_file,status,completed,cfg%dt,n, &
-      k,kinetic,overlap,residual,error,translation,rotation,'total')
+    if (len(cfg%summary_file)>0) then
+      if (wheel) then
+        call write_summary(cfg%summary_file,status,completed,cfg%dt,n,k,kinetic,overlap,residual,error, &
+          translation,rotation,'total',wheel=contact_domain%wheel,lengths=cfg%domain%lengths)
+      else
+        call write_summary(cfg%summary_file,status,completed,cfg%dt,n,k,kinetic,overlap,residual,error, &
+          translation,rotation,'total')
+      end if
+    end if
     if (levelset) then
       print '(a,i0,a,i0,3a)', 'Level-set bodies: ',n,' bodies, ',ns,' shapes; status=',status
       if (lset%list_skin>0) print '(a,i0,a,i0)', 'Level-set node lists: built ',patches%lists_built, &
@@ -296,6 +359,16 @@ contains
             state%quiet=0
           end if
         end if
+        if (wheel) then
+          ! The wheel moves through the same stages as the bodies (see step_dem).
+          call begin_wheel_step(contact_domain%wheel,cfg%domain%lengths,cfg%domain%periodic,cfg%dt)
+          if (cfg%domain%floor%enabled) then
+            if (wheel_floor_clearance(contact_domain%wheel,cfg%domain%floor) <= 0) then
+              error='The wheel reached the floor; raise wheel.center, deepen the bed or reduce the load.'
+              return
+            end if
+          end if
+        end if
         call kick(cfg%dt/2)
         vhalf=bodies%velocity
         lhalf=momentum
@@ -318,6 +391,7 @@ contains
         call kick(cfg%dt/2)
         call forces(cfg%dt,vh,wh)
         if (allocated(error)) return
+        if (wheel) call end_wheel_step(contact_domain%wheel,cfg%dt)
         bodies%velocity=vhalf
         momentum=lhalf
         call kick(cfg%dt/2)
@@ -325,6 +399,16 @@ contains
         call forces(0.0_dp,same_geometry=.true.)
         if (allocated(error)) return
         completed=step
+        if (wheel) then
+          call sample_wheel(contact_domain%wheel)
+          if (modulo(step,int(cfg%wheel_interval,i64))==0) then
+            call wheel_file%append(step,time,contact_domain%wheel,cfg%domain%lengths,error)
+            if (allocated(error)) return
+            contact_domain%wheel%force_sum=0
+            contact_domain%wheel%torque_sum=0
+            contact_domain%wheel%samples=0
+          end if
+        end if
         if (modulo(step,int(cfg%deposition%check_interval,i64))==0) then
           call measure()
           call diagnostics%append(step, time, n, kinetic, overlap, residual, translation, rotation, &
@@ -357,12 +441,18 @@ contains
     subroutine save_checkpoint(step)
       integer(i64), intent(in) :: step
 
-      ! A run resuming from this checkpoint keeps the diagnostics rows up to its step.
+      ! A run resuming from this checkpoint keeps the diagnostics and wheel rows up to its step.
       call diagnostics%flush(error)
+      if (allocated(error)) return
+      call wheel_file%flush(error)
       if (allocated(error)) return
       if (levelset) then
         call write_rigid_checkpoint(cfg%checkpoint_file,cfg%signature,step,bodies,momentum,state, &
           shape_identity,n,contacts,error,patches)
+      else if (wheel) then
+        call write_rigid_checkpoint(cfg%checkpoint_file,cfg%signature,step,bodies,momentum,state, &
+          shape_identity,size(beads%id),contacts,error,wheel=contact_domain%wheel, &
+          wheel_signature=cfg%wheel_signature)
       else
         call write_rigid_checkpoint(cfg%checkpoint_file,cfg%signature,step,bodies,momentum,state, &
           shape_identity,size(beads%id),contacts,error)
@@ -496,10 +586,9 @@ contains
         end do
         return
       end if
-      contact_domain=cfg%domain
-      contact_domain%gravity=0
       call update_forces(beads,contact_domain,model,contacts,dt,error,history_v,history_w)
       if (allocated(error)) return
+      if (wheel) call wheel_reaction(contact_domain%wheel,cfg%domain%lengths,cfg%domain%periodic,beads,contacts)
       do i=1,n
         bodies%force(:,i)=bodies%mass(i)*gravity_now
         bodies%torque(:,i)=0

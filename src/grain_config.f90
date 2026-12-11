@@ -707,10 +707,10 @@ contains
       'start_time','ramp_time','vertical','load','mass','friction','adhesion','grousers','grouser_height', &
       'grouser_thickness','initial_angle'],'wheel.',error)
     if (allocated(error)) return
+    ! Spheres and sphere clumps; run_clumps rejects level-set bodies, which only
+    ! the shape file header tells apart.
     if (config%contact%normal == 'none') then
       error = '[wheel] requires an active contact.normal model.'
-    else if (len(config%shape_file) > 0 .or. size(config%shape_files) > 0) then
-      error = '[wheel] supports spheres only; rigid clumps and level-set bodies are not implemented.'
     else if (table%has_key('deposition')) then
       error = '[wheel] cannot be combined with [deposition]; load the bed with explicit positions or a checkpoint.'
     else if (config%vibration%enabled) then
