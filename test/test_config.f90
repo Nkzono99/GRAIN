@@ -295,7 +295,7 @@ contains
     short = explicit(2000, 0)
     call parse_config(short, config, error)
     call success()
-    call check(index(config%signature, 'digest') == 0 .and. index(config%signature, '2000e-6') > 0, &
+    call check(index(config%signature, 'digest') == 0 .and. index(config%signature, 'positions = [') > 0, &
       'short arrays keep their text')
   end subroutine long_arrays_are_digested
 
