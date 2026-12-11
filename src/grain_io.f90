@@ -4,10 +4,15 @@ module grain_io
   use grain_kinds, only: dp, i64
   use grain_particles, only: particles_t
   use grain_contact_types, only: contacts_t
+  use grain_wheel, only: wheel_t, wheel_applied_slip, wheel_travel
   implicit none
   private
   public :: write_particles_csv, write_contacts_csv, write_summary
-  public :: diagnostics_file_t
+  public :: diagnostics_file_t, wheel_file_t, wheel_header
+
+  character(len=*), parameter :: wheel_header = 'step,time_s,x_m,y_m,z_m,vx_m_s,vz_m_s,angle_rad,omega_rad_s,slip,' &
+    //'fx_n,fy_n,fz_n,torque_x_n_m,torque_y_n_m,torque_z_n_m,fx_mean_n,fy_mean_n,fz_mean_n,' &
+    //'torque_x_mean_n_m,torque_y_mean_n_m,torque_z_mean_n_m,contacts,rim_bottom_z_m,travel_m'
 
   type :: diagnostics_file_t
     private
@@ -19,6 +24,17 @@ module grain_io
     procedure :: flush => flush_diagnostics
     procedure :: close => close_diagnostics
   end type diagnostics_file_t
+
+  ! Wheel time series ([output] wheel_file); resumes like the diagnostics.
+  type :: wheel_file_t
+    private
+    integer :: unit = 0
+  contains
+    procedure :: open => open_wheel_file
+    procedure :: append => append_wheel_row
+    procedure :: flush => flush_wheel_file
+    procedure :: close => close_wheel_file
+  end type wheel_file_t
 
   interface
     function rename_file(old,new) bind(C,name='rename') result(stat)
@@ -174,8 +190,87 @@ contains
     if (stat /= 0 .and. .not. allocated(error)) error = 'Cannot close diagnostics: '//trim(message)
   end subroutine close_diagnostics
 
+  ! keep_through as for the diagnostics: keep the rows up to that step and append.
+  subroutine open_wheel_file(file, path, error, keep_through)
+    class(wheel_file_t), intent(inout) :: file
+    character(len=*), intent(in) :: path
+    character(len=:), allocatable, intent(out) :: error
+    integer(i64), intent(in), optional :: keep_through
+    integer :: unit, stat
+    logical :: exists
+    character(len=512) :: message
+
+    if (len(path) == 0) return
+    exists = .false.
+    if (present(keep_through)) inquire(file=path, exist=exists)
+    if (exists) then
+      call keep_rows(path, wheel_header, keep_through, error)
+      if (allocated(error)) return
+      open(newunit=unit, file=path, status='old', position='append', action='write', iostat=stat, iomsg=message)
+    else
+      open(newunit=unit, file=path, status='replace', action='write', iostat=stat, iomsg=message)
+    end if
+    if (stat /= 0) then
+      error = 'Cannot open wheel file: '//trim(message)
+      return
+    end if
+    file%unit = unit
+    if (exists) return
+    write(unit, '(a)', iostat=stat, iomsg=message) wheel_header
+    if (stat /= 0) error = 'Cannot write wheel file: '//trim(message)
+  end subroutine open_wheel_file
+
+  ! The mean columns average the reaction at the end of each step since the
+  ! previous row; a row without such steps (the placement) repeats the current values.
+  subroutine append_wheel_row(file, step, time, wheel, lengths, error)
+    class(wheel_file_t), intent(in) :: file
+    integer(i64), intent(in) :: step
+    real(dp), intent(in) :: time, lengths(3)
+    type(wheel_t), intent(in) :: wheel
+    character(len=:), allocatable, intent(out) :: error
+    real(dp) :: mean_force(3), mean_torque(3)
+    integer :: stat
+    character(len=512) :: message
+
+    if (file%unit == 0) return
+    mean_force = wheel%force
+    mean_torque = wheel%torque
+    if (wheel%samples > 0) then
+      mean_force = wheel%force_sum/real(wheel%samples, dp)
+      mean_torque = wheel%torque_sum/real(wheel%samples, dp)
+    end if
+    write(file%unit, '(i0,21(",",es25.16e3),",",i0,2(",",es25.16e3))', iostat=stat, iomsg=message) &
+      step, time, wheel%center, wheel%velocity(1), wheel%velocity(3), wheel%angle, wheel%spin, &
+      wheel_applied_slip(wheel), wheel%force, wheel%torque, mean_force, mean_torque, wheel%contacts, &
+      wheel%center(3)-wheel%radius, wheel_travel(wheel, lengths)
+    if (stat /= 0) error = 'Cannot write wheel file: '//trim(message)
+  end subroutine append_wheel_row
+
+  subroutine flush_wheel_file(file, error)
+    class(wheel_file_t), intent(in) :: file
+    character(len=:), allocatable, intent(out) :: error
+    integer :: stat
+    character(len=512) :: message
+
+    if (file%unit == 0) return
+    flush(file%unit, iostat=stat, iomsg=message)
+    if (stat /= 0) error = 'Cannot write wheel file: '//trim(message)
+  end subroutine flush_wheel_file
+
+  subroutine close_wheel_file(file, error)
+    class(wheel_file_t), intent(inout) :: file
+    character(len=:), allocatable, intent(inout) :: error
+    integer :: stat
+    character(len=512) :: message
+
+    if (file%unit == 0) return
+    close(file%unit, iostat=stat, iomsg=message)
+    file%unit = 0
+    if (stat /= 0 .and. .not. allocated(error)) error = 'Cannot close wheel file: '//trim(message)
+  end subroutine close_wheel_file
+
   subroutine write_summary(filename,status,step,dt,n,ncontacts,kinetic,overlap,force_ratio,error, &
-      translation,rotation,kinetic_scope,particle_charge,floor_charge)
+      translation,rotation,kinetic_scope,particle_charge,floor_charge,wheel,lengths)
     character(len=*), intent(in) :: filename,status
     integer(i64), intent(in) :: step
     integer, intent(in) :: n,ncontacts
@@ -184,6 +279,8 @@ contains
     real(dp), intent(in), optional :: translation,rotation
     character(len=*), intent(in), optional :: kinetic_scope
     real(dp), intent(in), optional :: particle_charge,floor_charge
+    type(wheel_t), intent(in), optional :: wheel
+    real(dp), intent(in), optional :: lengths(3)
     integer :: unit,stat,close_stat
     character(len=512) :: message
     open(newunit=unit,file=filename,status='replace',action='write',iostat=stat,iomsg=message)
@@ -206,6 +303,16 @@ contains
       write(unit,'(a,es25.16e3)',advance='no',iostat=stat,iomsg=message) ',"particle_charge_c":',particle_charge
     if (stat == 0 .and. present(floor_charge)) &
       write(unit,'(a,es25.16e3)',advance='no',iostat=stat,iomsg=message) ',"floor_charge_c":',floor_charge
+    if (stat == 0 .and. present(wheel) .and. present(lengths)) &
+      write(unit,'(9(a,es25.16e3),a,i0,7(a,es25.16e3))',advance='no',iostat=stat,iomsg=message) &
+        ',"wheel_x_m":',wheel%center(1),',"wheel_y_m":',wheel%center(2),',"wheel_z_m":',wheel%center(3), &
+        ',"wheel_vx_m_s":',wheel%velocity(1),',"wheel_vz_m_s":',wheel%velocity(3), &
+        ',"wheel_angle_rad":',wheel%angle,',"wheel_omega_rad_s":',wheel%spin, &
+        ',"wheel_slip":',wheel_applied_slip(wheel),',"wheel_travel_m":',wheel_travel(wheel, lengths), &
+        ',"wheel_contacts":',wheel%contacts, &
+        ',"wheel_fx_n":',wheel%force(1),',"wheel_fy_n":',wheel%force(2),',"wheel_fz_n":',wheel%force(3), &
+        ',"wheel_torque_x_n_m":',wheel%torque(1),',"wheel_torque_y_n_m":',wheel%torque(2), &
+        ',"wheel_torque_z_n_m":',wheel%torque(3),',"wheel_rim_bottom_z_m":',wheel%center(3)-wheel%radius
     if (stat == 0) write(unit,'(a)',iostat=stat,iomsg=message) '}'
     close(unit,iostat=close_stat)
     if (stat /= 0 .or. close_stat /= 0) error = 'Cannot write summary '//filename//': '//trim(message)

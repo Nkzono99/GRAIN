@@ -103,6 +103,33 @@ def read_contacts(path):
     return result
 
 
+WHEEL_COLUMNS = ("step", "time_s", "x_m", "y_m", "z_m", "vx_m_s", "vz_m_s", "angle_rad", "omega_rad_s", "slip",
+                 "fx_n", "fy_n", "fz_n", "torque_x_n_m", "torque_y_n_m", "torque_z_n_m",
+                 "fx_mean_n", "fy_mean_n", "fz_mean_n", "torque_x_mean_n_m", "torque_y_mean_n_m",
+                 "torque_z_mean_n_m", "contacts", "rim_bottom_z_m", "travel_m")
+
+
+def read_wheel(path):
+    """Return the wheel time series ([output] wheel_file) as named arrays.
+
+    step and contacts are integers; the other columns are SI floats. Forces and
+    torques act on the wheel; the driving torque is -torque_y_n_m.
+    """
+    with Path(path).open(newline="") as stream:
+        reader = csv.DictReader(stream)
+        if tuple(reader.fieldnames or ()) != WHEEL_COLUMNS:
+            raise ValueError(f"Invalid GRAIN wheel CSV {path}: unexpected columns")
+        rows = list(reader)
+    try:
+        result = {k: np.array([int(row[k]) for row in rows], dtype=np.int64) for k in ("step", "contacts")}
+        result.update({k: np.array([float(row[k]) for row in rows]) for k in WHEEL_COLUMNS if k not in result})
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid GRAIN wheel CSV {path}: {exc}") from exc
+    if any(not np.isfinite(result[k]).all() for k in WHEEL_COLUMNS):
+        raise ValueError(f"Non-finite GRAIN wheel CSV {path}")
+    return result
+
+
 def read_snapshot(path):
     """Return (Packing, step, time_s); detect native stream endianness."""
     data = Path(path).read_bytes()

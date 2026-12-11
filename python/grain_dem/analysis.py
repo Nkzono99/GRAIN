@@ -76,14 +76,15 @@ def coordination(packing, contacts):
     index = {int(pid): i for i, pid in enumerate(packing.ids)}
     degree = np.zeros(len(packing.ids), dtype=int)
     seen = set()
+    # Walls do not count: the floor is j = 0 and the wheel parts are j < 0.
     for i, j, sx, sy, sz in zip(*(contacts[k] for k in ("i", "j", "sx", "sy", "sz"))):
-        if i not in index or (j != 0 and (j not in index or i >= j)):
-            raise ValueError("Contact needs known IDs and i < j (or j=0 for floor)")
+        if i not in index or (j > 0 and (j not in index or i >= j)):
+            raise ValueError("Contact needs known IDs and i < j (or j <= 0 for a wall)")
         key = (int(i), int(j), int(sx), int(sy), int(sz))
         if key in seen:
             raise ValueError("Duplicate contact")
         seen.add(key)
-        if j:
+        if j > 0:
             degree[index[i]] += 1
             degree[index[j]] += 1
     return degree

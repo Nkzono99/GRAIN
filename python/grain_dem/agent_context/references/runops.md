@@ -39,6 +39,7 @@ The adapter applies dotted keys (including array indices) and rewrites output pa
 
 - `input/grain.toml`: all final settings; command is `<native executable> input/grain.toml`.
 - `work/particles.csv`, `contacts.csv`, `summary.json`, `diagnostics.csv`, `checkpoint.bin`.
+- `work/wheel.csv`: only for cases with `[wheel]`; `[wheel]` counts as physics for continuations.
 - `work/snapshots/snapshot-*.bin`: enabled only when snapshot settings are present.
 - `input/restart.bin`, `restart_source.json`: copied restart plus original path, step and SHA256.
 

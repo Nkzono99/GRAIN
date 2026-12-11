@@ -23,6 +23,64 @@ EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "free_fall.toml"
 HEADER = ["id", "x", "y", "z", "r", "vx", "vy", "vz", "wx", "wy", "wz", "qw", "qx", "qy", "qz"]
 
 
+WHEEL_COLUMNS = ["step", "time_s", "x_m", "y_m", "z_m", "vx_m_s", "vz_m_s", "angle_rad", "omega_rad_s", "slip",
+                 "fx_n", "fy_n", "fz_n", "torque_x_n_m", "torque_y_n_m", "torque_z_n_m", "fx_mean_n", "fy_mean_n",
+                 "fz_mean_n", "torque_x_mean_n_m", "torque_y_mean_n_m", "torque_z_mean_n_m", "contacts",
+                 "rim_bottom_z_m", "travel_m"]
+
+
+def wheel_bed(steps, wheel=True, extra_wheel="", checkpoint=""):
+    """Two lattice layers (96 spheres, r = 100 um) under a 1 mm wheel with six grousers."""
+    radius, layer = 1e-4, 2**0.5 * 1e-4
+    positions = []
+    for z, offset in ((radius, 0.0), (radius + layer, radius)):
+        for j in range(3):
+            for i in range(16):
+                positions.append(f"[{(2*i+1)*radius + offset:.12e}, {(2*j+1)*radius + offset:.12e}, {z:.12e}]")
+    text = f"""[run]
+dt = 1e-6
+steps = {steps}
+[domain]
+lengths = [3.2e-3, 6e-4, 0]
+periodic_axes = ["x", "y"]
+floor_offset = 0.0
+[particles]
+radius = 1e-4
+density = 3000
+positions = [{", ".join(positions)}]
+[material]
+young_modulus = 1e7
+[contact]
+normal = "hertz"
+restitution = 0.5
+friction = 0.5
+[rolling]
+friction = 0.1
+[output]
+particles_file = "particles.csv"
+contacts_file = "contacts.csv"
+summary_file = "summary.json"
+diagnostics_file = "diagnostics.csv"
+"""
+    if wheel:
+        text += 'wheel_file = "wheel.csv"\nwheel_interval = 100\n'
+        text += f"""[wheel]
+radius = 1e-3
+center = [1.0e-3, 3e-4, {radius + layer + radius + 1e-3 + 5e-6:.12e}]
+speed = 0.1
+slip = 0.2
+start_time = 5e-4
+ramp_time = 5e-4
+vertical = "load"
+load = 2e-6
+mass = 2e-7
+grousers = 6
+grouser_height = 1e-4
+grouser_thickness = 5e-5
+{extra_wheel}"""
+    return text + checkpoint
+
+
 class CommandLineTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="grain-test-")
@@ -337,6 +395,163 @@ file = "state.bin"
         _, result = run("child", continued.replace('resume = "auto"', 'resume = "off"'))
         self.assertNotIn("Resuming", result.stdout)
         assert_outputs(child, rows[0] + "".join(rows[2:]))
+
+    def wheel_rows(self, path):
+        with path.open(newline="") as stream:
+            reader = csv.DictReader(stream)
+            self.assertEqual(reader.fieldnames, WHEEL_COLUMNS)
+            return list(reader)
+
+    def test_wheel_outputs_restart_and_resume(self):
+        def run(name, text, success=True):
+            directory = self.root / name
+            directory.mkdir(exist_ok=True)
+            (directory / "input.toml").write_text(text)
+            return directory, self.invoke(directory / "input.toml", success=success)
+
+        reference, _ = run("reference", wheel_bed(3000))
+        rows = self.wheel_rows(reference / "wheel.csv")
+        self.assertEqual([int(row["step"]) for row in rows], list(range(0, 3001, 100)))
+        self.assertEqual(float(rows[0]["vx_m_s"]), 0.0)
+        last = rows[-1]
+        self.assertAlmostEqual(float(last["vx_m_s"]), 0.1, delta=1e-15)
+        self.assertAlmostEqual(float(last["omega_rad_s"]), 0.1/(1e-3*0.8), delta=1e-9)
+        self.assertAlmostEqual(float(last["slip"]), 0.2, delta=1e-12)
+        # Exact drive integral: 0.25 ms of ramp at half speed and 2 ms at full speed.
+        self.assertAlmostEqual(float(last["travel_m"]), 0.1*2.25e-3, delta=1e-15)
+        self.assertGreater(int(last["contacts"]), 0)
+        self.assertGreater(float(last["fz_mean_n"]), 0.0)
+        summary = json.loads((reference / "summary.json").read_text())
+        self.assertEqual(summary["status"], "completed")
+        self.assertEqual(summary["wheel_contacts"], int(last["contacts"]))
+        self.assertAlmostEqual(summary["wheel_fz_n"], float(last["fz_n"]), delta=1e-20)
+        with (reference / "contacts.csv").open(newline="") as stream:
+            parts = {int(row["j"]) for row in csv.DictReader(stream) if int(row["j"]) < 0}
+        self.assertTrue(parts and parts <= set(range(-7, 0)), parts)
+
+        # A continuation from a checkpoint reproduces the trajectory and the wheel rows.
+        run("part", wheel_bed(1550, checkpoint='[checkpoint]\nfile = "state.bin"\n'))
+        continued, _ = run("continued", wheel_bed(3000, checkpoint='[checkpoint]\nrestart = "../part/state.bin"\n'))
+        for name in ("particles.csv", "contacts.csv", "summary.json"):
+            self.assertEqual((continued / name).read_bytes(), (reference / name).read_bytes(), name)
+        lines = (reference / "wheel.csv").read_text().splitlines(keepends=True)
+        self.assertEqual((continued / "wheel.csv").read_text(), lines[0] + "".join(lines[17:]))
+
+        # An automatic resume keeps the rows up to the checkpoint and ends as one run would.
+        # The first run stops at step 1550 after writing a later row and part of another.
+        auto = '[checkpoint]\nfile = "state.bin"\ninterval = 700\nresume = "auto"\n'
+        resumed, _ = run("resumed", wheel_bed(1550, checkpoint=auto))
+        with (resumed / "wheel.csv").open("a") as stream:
+            stream.write(lines[17] + lines[18][:30])
+        _, result = run("resumed", wheel_bed(3000, checkpoint=auto))
+        self.assertIn("at step 1550", result.stdout)
+        for name in ("particles.csv", "contacts.csv", "summary.json", "wheel.csv"):
+            self.assertEqual((resumed / name).read_bytes(), (reference / name).read_bytes(), name)
+
+        # The wheel settings bind its checkpoint; a run without [wheel] cannot continue it.
+        changed = wheel_bed(3000, extra_wheel="friction = 0.4\n", checkpoint='[checkpoint]\nrestart = "../part/state.bin"\n')
+        _, result = run("changed", changed, success=False)
+        self.assertIn("[wheel] settings differ", result.stderr)
+        bare = wheel_bed(3000, wheel=False, checkpoint='[checkpoint]\nrestart = "../part/state.bin"\n')
+        _, result = run("bare", bare, success=False)
+        self.assertIn("contains a wheel", result.stderr)
+
+    def test_wheel_on_a_bed_checkpoint(self):
+        bed = self.root / "bed"
+        bed.mkdir()
+        (bed / "input.toml").write_text(wheel_bed(400, wheel=False, checkpoint='[checkpoint]\nfile = "bed.bin"\n'))
+        self.invoke(bed / "input.toml")
+        wheel = self.root / "wheel"
+        wheel.mkdir()
+        (wheel / "input.toml").write_text(wheel_bed(1000, checkpoint='[checkpoint]\nrestart = "../bed/bed.bin"\n'))
+        self.invoke(wheel / "input.toml")
+        rows = self.wheel_rows(wheel / "wheel.csv")
+        # The wheel is placed at the restart step and its clock starts there.
+        self.assertEqual([int(row["step"]) for row in rows], [400, 500, 600, 700, 800, 900, 1000])
+        self.assertEqual(float(rows[0]["travel_m"]), 0.0)
+        # 0.6 ms after placement: 0.1 ms into the 0.5 ms ramp.
+        self.assertAlmostEqual(float(rows[-1]["travel_m"]), 0.1*0.5*(0.1e-3)**2/0.5e-3, delta=1e-15)
+
+    def test_finite_wheel_without_y_period(self):
+        def bed(steps, checkpoint=""):
+            return wheel_bed(steps, extra_wheel="width = 4e-4\n", checkpoint=checkpoint).replace(
+                'periodic_axes = ["x", "y"]', 'periodic_axes = ["x"]')
+
+        def run(name, text):
+            directory = self.root / name
+            directory.mkdir()
+            (directory / "input.toml").write_text(text)
+            self.invoke(directory / "input.toml")
+            return directory
+
+        reference = run("reference", bed(2000))
+        rows = self.wheel_rows(reference / "wheel.csv")
+        self.assertGreater(int(rows[-1]["contacts"]), 0)
+        self.assertGreater(float(rows[-1]["fz_mean_n"]), 0.0)
+        run("part", bed(900, '[checkpoint]\nfile = "state.bin"\n'))
+        continued = run("continued", bed(2000, '[checkpoint]\nrestart = "../part/state.bin"\n'))
+        for name in ("particles.csv", "contacts.csv", "summary.json"):
+            self.assertEqual((continued / name).read_bytes(), (reference / name).read_bytes(), name)
+        lines = (reference / "wheel.csv").read_text().splitlines(keepends=True)
+        self.assertEqual((continued / "wheel.csv").read_text(), lines[0] + "".join(lines[11:]))
+
+    def test_large_explicit_input_restarts(self):
+        # Over 2000 explicit rows, the restart signature hashes the arrays instead of their text.
+        spacing = 2.001e-4
+        centers = [((i+.5)*spacing, (j+.5)*spacing, 1e-4+k*spacing)
+                   for k in range(16) for j in range(12) for i in range(12)]
+
+        def source(steps, moved=None, checkpoint=""):
+            positions = [f"[{x + (1e-9 if n == moved else 0.0)}, {y}, {z}]" for n, (x, y, z) in enumerate(centers)]
+            return f"""[run]
+dt = 1e-7
+steps = {steps}
+[domain]
+lengths = [{12*spacing}, {12*spacing}, 0]
+periodic_axes = ["x", "y"]
+floor_offset = 0.0
+[particles]
+radius = 1e-4
+density = 3000
+positions = [{", ".join(positions)}]
+[material]
+young_modulus = 1e8
+[contact]
+normal = "hertz"
+restitution = 0.5
+friction = 0.5
+[output]
+particles_file = "particles.csv"
+{checkpoint}"""
+
+        self.config.write_text(source(4))
+        self.invoke(self.config)
+        expected = self.output.read_bytes()
+        self.config.write_text(source(2, checkpoint='[checkpoint]\nfile = "state.bin"\n'))
+        self.invoke(self.config)
+        self.config.write_text(source(4, checkpoint='[checkpoint]\nrestart = "state.bin"\n'))
+        self.invoke(self.config)
+        self.assertEqual(self.output.read_bytes(), expected)
+        self.config.write_text(source(4, moved=1000, checkpoint='[checkpoint]\nrestart = "state.bin"\n'))
+        self.assertIn("settings differ", self.invoke(self.config, success=False).stderr)
+
+    def test_wheel_rejections(self):
+        cases = [
+            ("speed = 0.1", "speed = -0.1", "wheel.speed"),
+            ("slip = 0.2", "slip = 0.2\nangular_velocity = 100", "exactly one"),
+            ('periodic_axes = ["x", "y"]', 'periodic_axes = ["x"]', "periodic y"),
+            ("lengths = [3.2e-3, 6e-4, 0]", "lengths = [2.5e-3, 6e-4, 0]", "unique wheel image"),
+            ("mass = 2e-7", "", "wheel.mass"),
+            ("[rolling]", "[vibration]\namplitude = [0, 0, 1e-6]\nfrequency_hz = 100\n[rolling]", "[vibration]"),
+        ]
+        for old, new, message in cases:
+            with self.subTest(message=message):
+                self.config.write_text(wheel_bed(10).replace(old, new))
+                self.assertIn(message, self.invoke(self.config, success=False).stderr)
+                self.assertFalse(self.output.exists())
+        # Spheres inside the wheel stop the run like spheres behind the floor.
+        self.config.write_text(wheel_bed(10).replace("center = [1.0e-3, 3e-4,", "center = [1.0e-3, 3e-4, 1.15e-3] #"))
+        self.assertIn("inside the wheel", self.invoke(self.config, success=False).stderr)
 
     def test_deposition_convergence_and_adhesion_switch(self):
         source = (EXAMPLE.parent / "lunar80.toml").read_text()

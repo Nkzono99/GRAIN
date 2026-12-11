@@ -4,6 +4,7 @@ module grain_domain
   use grain_kinds, only: dp, i64
   use grain_particles, only: particles_t
   use grain_walls, only: plane_t
+  use grain_wheel, only: wheel_t
   implicit none
   private
   public :: domain_t, wrap_particles, minimum_image
@@ -13,6 +14,8 @@ module grain_domain
     logical :: periodic(3) = .false.
     real(dp) :: gravity(3) = [0.0_dp, 0.0_dp, -1.62_dp]
     type(plane_t) :: floor
+    ! Optional kinematic wheel; its parts are walls like the floor (grain_wheel).
+    type(wheel_t) :: wheel
   end type domain_t
 contains
   subroutine wrap_particles(particles, domain, error)

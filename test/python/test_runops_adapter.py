@@ -111,6 +111,16 @@ class RunopsAdapter(unittest.TestCase):
         self.assertNotIn(str(self.run), text)
 
     @unittest.skipUnless(HAS_RUNOPS, "optional runops dependency not installed")
+    def test_render_redirects_the_wheel_file_only_for_wheel_runs(self):
+        self.adapter.render_inputs({}, self.run)
+        self.assertNotIn("wheel_file", tomllib.loads((self.run / "input/grain.toml").read_text())["output"])
+        wheel = self.make_run("wheel", EXPLICIT + "[wheel]\nradius = 0.001\n")
+        self.adapter.render_inputs({}, wheel)
+        config = tomllib.loads((wheel / "input/grain.toml").read_text())
+        self.assertEqual(config["output"]["wheel_file"], "../work/wheel.csv")
+        self.assertIn("wheel.csv", self.adapter.keep_patterns())
+
+    @unittest.skipUnless(HAS_RUNOPS, "optional runops dependency not installed")
     def test_render_sets_checkpoint_for_rigid_clumps(self):
         clump = self.make_run("clump", EXPLICIT.replace("[checkpoint]\ninterval = 2\n", "").replace(
             "density = 3000.0\n", 'density = 3000.0\nshape_file = "shape.clump"\n'))
@@ -195,7 +205,8 @@ class ContinuationKeys(unittest.TestCase):
         keys = Adapter().continuation_keys()
         for allowed in ("run.steps", "output.particles_file", "checkpoint.interval_steps"):
             self.assertTrue(any(fnmatch.fnmatchcase(allowed, k) for k in keys), allowed)
-        for physics in ("run.dt", "particles.count", "contact.friction"):
+        self.assertTrue(any(fnmatch.fnmatchcase("output.wheel_interval", k) for k in keys))
+        for physics in ("run.dt", "particles.count", "contact.friction", "wheel.speed", "wheel.load"):
             self.assertFalse(any(fnmatch.fnmatchcase(physics, k) for k in keys), physics)
 
 

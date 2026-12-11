@@ -8,7 +8,7 @@ import unittest
 
 import numpy as np
 
-from grain_dem.io import Packing, read_particles, read_contacts, read_snapshot
+from grain_dem.io import Packing, read_particles, read_contacts, read_snapshot, read_wheel, WHEEL_COLUMNS
 from grain_dem.analysis import height_profile, overlap_metrics, coordination, vertical_exposure
 from grain_dem.export import export_beach, dumps_toml
 
@@ -189,6 +189,23 @@ class Products(unittest.TestCase):
             path = Path(directory)/"contacts.csv"
             path.write_text("i,j,sx,sy,sz,nx,ny,nz,overlap,fn,ftx,fty,ftz\n")
             self.assertEqual(len(read_contacts(path)["i"]), 0)
+
+    def test_wheel_csv_and_wall_contacts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/"wheel.csv"
+            row = ["100", "1e-4"] + ["0.5"]*20 + ["3", "1e-3", "2e-5"]
+            path.write_text(",".join(WHEEL_COLUMNS) + "\n" + ",".join(row) + "\n")
+            wheel = read_wheel(path)
+            self.assertEqual(wheel["step"].tolist(), [100])
+            self.assertEqual(wheel["contacts"].dtype.kind, "i")
+            self.assertEqual(wheel["travel_m"].tolist(), [2e-5])
+            path.write_text(",".join(WHEEL_COLUMNS[:-1]) + "\n")
+            with self.assertRaises(ValueError):
+                read_wheel(path)
+        # Wheel parts (j < 0) are walls: like the floor, they add no coordination.
+        contacts = {"i": np.array([1, 1, 1, 2]), "j": np.array([2, 0, -1, -3]), "sx": np.zeros(4, int),
+                    "sy": np.zeros(4, int), "sz": np.zeros(4, int)}
+        self.assertEqual(coordination(packing([[0, 0, 1], [1, 0, 1]], [1, 2]), contacts).tolist(), [1, 1])
 
     def test_invalid_particle_ids_and_finite_values(self):
         with self.assertRaises(ValueError):

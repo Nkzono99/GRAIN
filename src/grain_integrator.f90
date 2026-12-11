@@ -7,6 +7,7 @@ module grain_integrator
   use grain_contact_types, only: contacts_t
   use grain_contact_force, only: contact_model_t, update_forces
   use grain_parallel, only: worker_count
+  use grain_wheel, only: begin_wheel_step, end_wheel_step, wheel_reaction, wheel_floor_clearance
   implicit none
   private
   public :: kick, drift, step_gravity, step_dem
@@ -70,15 +71,26 @@ contains
   ! Initialize forces with update_forces(..., dt=0) before the first step.
   ! Predict full-step velocities for damping; integrate history exactly once
   ! with midpoint velocities, then correct the final kick and refresh forces.
+  ! An enabled wheel (domain%wheel) moves through the same stages; its reaction
+  ! must be initialized with wheel_reaction after the first update_forces.
   subroutine step_dem(particles, domain, model, contacts, dt, error)
     type(particles_t), intent(inout) :: particles
-    type(domain_t), intent(in) :: domain
+    type(domain_t), intent(inout) :: domain
     type(contact_model_t), intent(in) :: model
     type(contacts_t), intent(inout) :: contacts
     real(dp), intent(in) :: dt
     character(len=:), allocatable, intent(out) :: error
     real(dp) :: vhalf(3, size(particles%id)), whalf(3, size(particles%id))
 
+    if (domain%wheel%enabled) then
+      call begin_wheel_step(domain%wheel, domain%lengths, domain%periodic, dt)
+      if (domain%floor%enabled) then
+        if (wheel_floor_clearance(domain%wheel, domain%floor) <= 0) then
+          error = 'The wheel reached the floor; raise wheel.center, deepen the bed or reduce the load.'
+          return
+        end if
+      end if
+    end if
     call kick(particles, 0.5_dp * dt)
     vhalf = particles%velocity
     whalf = particles%omega
@@ -88,9 +100,15 @@ contains
     call kick(particles, 0.5_dp * dt)
     call update_forces(particles, domain, model, contacts, dt, error, vhalf, whalf)
     if (allocated(error)) return
+    if (domain%wheel%enabled) then
+      call wheel_reaction(domain%wheel, domain%lengths, domain%periodic, particles, contacts)
+      call end_wheel_step(domain%wheel, dt)
+    end if
     particles%velocity = vhalf
     particles%omega = whalf
     call kick(particles, 0.5_dp * dt)
     call update_forces(particles, domain, model, contacts, 0.0_dp, error, reuse_geometry=.true.)
+    if (allocated(error)) return
+    if (domain%wheel%enabled) call wheel_reaction(domain%wheel, domain%lengths, domain%periodic, particles, contacts)
   end subroutine step_dem
 end module grain_integrator

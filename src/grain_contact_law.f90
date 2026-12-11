@@ -30,6 +30,9 @@ module grain_contact_law
     ! Coulomb forces between charged particles ([tribocharging] coulomb_force).
     logical :: coulomb = .false.
     real(dp) :: coulomb_cutoff = 0.0_dp   ! 0: five times the largest radius
+    ! Contacts with the wheel parts (j < 0): friction and whether adhesion acts.
+    real(dp) :: wheel_friction = 0.0_dp
+    logical :: wheel_adhesion = .true.
   end type contact_model_t
 contains
   pure subroutine contact_coefficients(model, wall, radius, mass, overlap, reference, elastic, kt, cn, ct)
@@ -69,13 +72,19 @@ contains
     ct = model%tangential_damping_ratio * cn
   end subroutine contact_coefficients
 
-  subroutine evaluate_contact(particles, model, contact, reference, dt, velocity_mid, wi_mid, wj_mid)
+  ! A moving wall (wheel part, j < 0) passes its surface velocity and spin at
+  ! the contact for the full step (wall_velocity, wall_omega) and its curvature
+  ! radius (wall_radius, 0: flat); velocity_mid and wj_mid carry its step means.
+  subroutine evaluate_contact(particles, model, contact, reference, dt, velocity_mid, wi_mid, wj_mid, &
+      wall_velocity, wall_omega, wall_radius)
     type(particles_t), intent(in) :: particles
     type(contact_model_t), intent(in) :: model
     type(contact_t), intent(inout) :: contact
     real(dp), intent(in) :: reference, dt, velocity_mid(3), wi_mid(3), wj_mid(3)
+    real(dp), intent(in), optional :: wall_velocity(3), wall_omega(3), wall_radius
+    type(adhesion_t) :: adhesion
     real(dp) :: effective_radius, effective_mass, elastic, kt, cn, ct, vn, limit, magnitude
-    real(dp) :: relative(3), vt(3), vt_mid(3), normal_mid(3), spin(3), angle
+    real(dp) :: relative(3), vt(3), vt_mid(3), normal_mid(3), spin(3), angle, friction, wall_spin(3)
     real(dp) :: arm_i_mid, arm_j_mid, a, young, fc, load, kn, kr, cr, inertia, relative_spin(3), spin_mid(3), history_scale
     integer :: i, j
 
@@ -85,32 +94,43 @@ contains
     effective_mass = particles%mass(i)
     relative = particles%velocity(:, i)
     spin = contact%arm_i * particles%omega(:, i)
+    adhesion = model%adhesion
+    friction = model%friction
+    wall_spin = 0
     if (j > 0) then
       effective_radius = 1.0_dp / (1.0_dp/particles%radius(i) + 1.0_dp/particles%radius(j))
       effective_mass = 1.0_dp / (1.0_dp/particles%mass(i) + 1.0_dp/particles%mass(j))
       relative = relative - particles%velocity(:, j)
       spin = spin + contact%arm_j * particles%omega(:, j)
+    else if (j < 0) then
+      if (present(wall_radius)) then
+        if (wall_radius > 0) effective_radius = 1.0_dp / (1.0_dp/particles%radius(i) + 1.0_dp/wall_radius)
+      end if
+      if (present(wall_velocity)) relative = relative - wall_velocity
+      if (present(wall_omega)) wall_spin = wall_omega
+      friction = model%wheel_friction
+      if (.not. model%wheel_adhesion) adhesion%model = 'none'
     end if
     vn = dot_product(relative, contact%normal)
     vt = relative - vn * contact%normal - cross(spin, contact%normal)
     young = model%young/(2*(1-model%poisson**2))
-    if (j == 0) young = 1/((1-model%poisson**2)/model%young + (1-model%wall_poisson**2)/model%wall_young)
+    if (j <= 0) young = 1/((1-model%poisson**2)/model%young + (1-model%wall_poisson**2)/model%wall_young)
     a = sqrt(effective_radius*max(0.0_dp, contact%overlap))
-    if (model%adhesion%model == 'jkr') &
-      a = jkr_radius(contact%overlap, effective_radius, young, model%adhesion%work)
+    if (adhesion%model == 'jkr') &
+      a = jkr_radius(contact%overlap, effective_radius, young, adhesion%work)
     contact%area = pi*a*a
-    call contact_coefficients(model, j == 0, effective_radius, effective_mass, a*a/effective_radius, &
+    call contact_coefficients(model, j <= 0, effective_radius, effective_mass, a*a/effective_radius, &
       reference, elastic, kt, cn, ct)
-    fc = pull_off(model%adhesion, effective_radius)*contact%adhesion_scale
-    if (model%adhesion%model == 'jkr') then
-      elastic = jkr_force(a, effective_radius, young, model%adhesion%work)
+    fc = pull_off(adhesion, effective_radius)*contact%adhesion_scale
+    if (adhesion%model == 'jkr') then
+      elastic = jkr_force(a, effective_radius, young, adhesion%work)
       contact%fn = elastic-cn*vn
     else
       elastic = elastic-fc
       contact%fn = max(-fc, elastic-cn*vn)
     end if
     load = contact%fn
-    if (model%adhesion%model /= 'none') load = max(0.0_dp, elastic+2*fc)
+    if (adhesion%model /= 'none') load = max(0.0_dp, elastic+2*fc)
     contact%tangent = transport_tangent(contact%tangent, contact%previous_normal, contact%normal)
     contact%rolling = transport_tangent(contact%rolling, contact%previous_normal, contact%normal)
     normal_mid = contact%previous_normal + contact%normal
@@ -120,10 +140,15 @@ contains
       normal_mid = contact%normal
     end if
     ! Common rotation about the normal transports the spring, without adding
-    ! a twisting resistance. A stationary wall's reference frame does not spin.
+    ! a twisting resistance. A stationary wall's reference frame does not spin;
+    ! a wheel part's frame turns with the wheel (wj_mid is its spin).
     angle = 0
     if (j > 0) then
       angle = 0.5_dp * dt * dot_product(wi_mid+wj_mid, normal_mid)
+    else if (j < 0) then
+      angle = dt * dot_product(wj_mid, normal_mid)
+    end if
+    if (j /= 0) then
       contact%tangent = spin_tangent(contact%tangent, contact%normal, angle)
       contact%rolling = spin_tangent(contact%rolling, contact%normal, angle)
     end if
@@ -142,7 +167,7 @@ contains
     contact%tangent = contact%tangent + dt*history_scale*transport_tangent(vt_mid, normal_mid, contact%normal)
     contact%stiffness = kt
     contact%ft = -kt * contact%tangent - ct * vt
-    limit = model%friction * load
+    limit = friction * load
     magnitude = norm(contact%ft)
     if (limit <= 0.0_dp .or. kt <= 0.0_dp) then
       contact%tangent = 0
@@ -152,7 +177,7 @@ contains
       contact%tangent = -(contact%ft + ct*vt) / kt
     end if
     if (model%tangential == 'mdr') then
-      call microslip_force(contact,a,kt,ct,load,model%friction,effective_radius,young,effective_mass,vn,vt, &
+      call microslip_force(contact,a,kt,ct,load,friction,effective_radius,young,effective_mass,vn,vt, &
         transport_tangent(vt_mid,normal_mid,contact%normal),angle,dt)
     end if
 
@@ -164,6 +189,7 @@ contains
     end if
     relative_spin = particles%omega(:,i)
     if (j > 0) relative_spin = relative_spin-particles%omega(:,j)
+    if (j < 0) relative_spin = relative_spin-wall_spin
     relative_spin = relative_spin-dot_product(relative_spin,contact%normal)*contact%normal
     if (model%rolling == 'constant') then
       if (norm(relative_spin) > tiny(1.0_dp)) contact%mr = -limit*relative_spin/norm(relative_spin)

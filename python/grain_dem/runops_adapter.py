@@ -28,6 +28,8 @@ OUTPUTS = {
     "summary_file": "summary.json",
     "diagnostics_file": "diagnostics.csv",
 }
+# Written only by runs with [wheel]; the solver rejects wheel_file without it.
+WHEEL_OUTPUT = "wheel.csv"
 
 
 def _config(run_dir: Path) -> dict[str, Any]:
@@ -102,6 +104,8 @@ class Adapter:
         updates = {f"output.{key}": f"../work/{value}" for key, value in OUTPUTS.items()}
         if "snapshot_prefix" in output or "snapshot_interval" in output:
             updates["output.snapshot_prefix"] = "../work/snapshots/snapshot-"
+        if "wheel" in config or "wheel_file" in output:
+            updates["output.wheel_file"] = f"../work/{WHEEL_OUTPUT}"
         updates["checkpoint.file"] = "../work/checkpoint.bin"
         written = [INPUT]
         restart = config.get("checkpoint", {}).get("restart")
@@ -145,7 +149,7 @@ class Adapter:
         return Path(__file__).parent / "agent_context"
 
     def keep_patterns(self) -> list[str]:
-        return [*OUTPUTS.values(), "checkpoint.bin", "*.out", "*.err", "stdout.*", "stderr.*"]
+        return [*OUTPUTS.values(), WHEEL_OUTPUT, "checkpoint.bin", "*.out", "*.err", "stdout.*", "stderr.*"]
 
     def job_prelude(self, run_dir: Path) -> list[str]:
         # Preserve the guard for older executables, which cannot detect MPI launches.

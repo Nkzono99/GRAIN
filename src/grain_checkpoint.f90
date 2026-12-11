@@ -11,6 +11,7 @@ module grain_checkpoint
   use grain_levelset, only: patches_t
   use grain_deposition, only: deposition_state_t
   use grain_mpi, only: mpi_rank
+  use grain_wheel, only: wheel_t, wheel_parts
   implicit none
   private
   public :: write_checkpoint, write_distributed_checkpoint, read_checkpoint, write_snapshot
@@ -18,6 +19,7 @@ module grain_checkpoint
   character(len=12), parameter :: magic = 'PEM3DCK0004'
   character(len=12), parameter :: rigid_magic = 'GRAINRCK0001'
   character(len=8), parameter :: charge_magic = 'TRIBO001'
+  character(len=8), parameter :: wheel_magic = 'WHEEL001'
   interface
     function rename_file(old,new) bind(C,name='rename') result(stat)
       import c_char,c_int
@@ -27,7 +29,8 @@ module grain_checkpoint
   end interface
 contains
   ! All ranks call this entry point. The file codec only sees the complete state on rank 0.
-  subroutine write_distributed_checkpoint(path, signature, step, particles, contacts, state, error, floor_charge)
+  subroutine write_distributed_checkpoint(path, signature, step, particles, contacts, state, error, floor_charge, &
+      wheel, wheel_signature)
     character(len=*), intent(in) :: path, signature
     integer(i64), intent(in) :: step
     type(particles_t), intent(in) :: particles
@@ -35,16 +38,19 @@ contains
     type(deposition_state_t), intent(in) :: state
     character(len=:), allocatable, intent(out) :: error
     real(dp), intent(in), optional :: floor_charge
+    type(wheel_t), intent(in), optional :: wheel
+    character(len=*), intent(in), optional :: wheel_signature
 
     call gather_checkpoint_history(contacts)
     if (mpi_rank /= 0) return
-    call write_checkpoint(path, signature, step, particles, contacts, state, error, floor_charge)
+    call write_checkpoint(path, signature, step, particles, contacts, state, error, floor_charge, wheel, wheel_signature)
     if (contacts%history_distributed) call discard_remote_springs(contacts)
   end subroutine write_distributed_checkpoint
 
   ! floor_charge is passed exactly when [tribocharging] is active; the charge
-  ! block is then appended after the contacts. Files without it are unchanged.
-  subroutine write_checkpoint(path,signature,step,p,c,state,error,floor_charge)
+  ! block is then appended after the contacts. wheel and wheel_signature (the
+  ! [wheel] settings) append the wheel block last. Files without them are unchanged.
+  subroutine write_checkpoint(path,signature,step,p,c,state,error,floor_charge,wheel,wheel_signature)
     character(len=*), intent(in) :: path,signature
     integer(i64), intent(in) :: step
     type(particles_t), intent(in) :: p
@@ -52,6 +58,8 @@ contains
     type(deposition_state_t), intent(in) :: state
     character(len=:), allocatable, intent(out) :: error
     real(dp), intent(in), optional :: floor_charge
+    type(wheel_t), intent(in), optional :: wheel
+    character(len=*), intent(in), optional :: wheel_signature
     integer :: unit,stat,n,k
     integer, allocatable :: row(:)
     character(len=512) :: message
@@ -84,10 +92,17 @@ contains
         if (stat == 0 .and. c%n > 0) write(unit,iostat=stat,iomsg=message) c%item(:c%n)%area_charged
       end if
     end if
+    if (stat == 0 .and. present(wheel) .and. present(wheel_signature)) &
+      write(unit,iostat=stat,iomsg=message) wheel_magic,len(wheel_signature),wheel_signature, &
+        wheel%step,wheel%turns,wheel%center,wheel%angle,wheel%velocity,wheel%spin,wheel%force,wheel%torque, &
+        wheel%contacts,wheel%force_sum,wheel%torque_sum,wheel%samples
     call finish_checkpoint(unit,path,stat,message,error)
   end subroutine
 
-  subroutine read_checkpoint(path,signature,max_particles,step,p,c,state,error,floor_charge)
+  ! With wheel (and its wheel_signature), a wheel block restores the wheel state
+  ! and its contacts (j < 0); without one the wheel is new (wheel_found false).
+  subroutine read_checkpoint(path,signature,max_particles,step,p,c,state,error,floor_charge, &
+      wheel,wheel_signature,wheel_found)
     character(len=*), intent(in) :: path,signature
     integer, intent(in) :: max_particles
     integer(i64), intent(out) :: step
@@ -96,13 +111,18 @@ contains
     type(deposition_state_t), intent(out) :: state
     character(len=:), allocatable, intent(out) :: error
     real(dp), intent(out), optional :: floor_charge
+    type(wheel_t), intent(inout), optional :: wheel
+    character(len=*), intent(in), optional :: wheel_signature
+    logical, intent(out), optional :: wheel_found
     character(len=12) :: marker
     character(len=len(charge_magic)) :: charge_marker
+    character(len=len(wheel_magic)) :: wheel_marker
     real(dp), allocatable :: area_charged(:)
-    character(len=:), allocatable :: saved_signature
+    character(len=:), allocatable :: saved_signature, saved_wheel
     character(len=512) :: message
-    integer :: unit,stat,n,length,k,i,j
+    integer :: unit,stat,n,length,k,i,j,lowest
     integer(i64) :: bytes,checksum,expected,position
+    logical :: found
     open(newunit=unit,file=path,status='old',access='stream',form='unformatted',action='read',iostat=stat,iomsg=message)
     if (stat /= 0) then
       error = 'Cannot open restart '//path//': '//trim(message)
@@ -152,7 +172,38 @@ contains
             any(.not. (area_charged >= 0))) exit
         if (c%n > 0) c%item(:c%n)%area_charged = area_charged
       end if
+      found = .false.
+      lowest = 0
       inquire(unit=unit,pos=position)
+      if (position < bytes-7) then
+        read(unit,iostat=stat) wheel_marker
+        if (stat /= 0 .or. wheel_marker /= wheel_magic) exit
+        if (.not. present(wheel) .or. .not. present(wheel_signature)) then
+          error = 'The checkpoint contains a wheel; continue it with the same [wheel] section.'
+          exit
+        end if
+        read(unit,iostat=stat) length
+        if (stat /= 0 .or. length < 0) exit
+        if (length /= len(wheel_signature)) then
+          error = 'Restart [wheel] settings differ from the checkpoint.'
+          exit
+        end if
+        allocate(character(len=length) :: saved_wheel)
+        read(unit,iostat=stat) saved_wheel,wheel%step,wheel%turns,wheel%center,wheel%angle,wheel%velocity, &
+          wheel%spin,wheel%force,wheel%torque,wheel%contacts,wheel%force_sum,wheel%torque_sum,wheel%samples
+        if (stat /= 0) exit
+        if (saved_wheel /= wheel_signature) then
+          error = 'Restart [wheel] settings differ from the checkpoint.'
+          exit
+        end if
+        if (wheel%step < 0 .or. wheel%samples < 0 .or. wheel%contacts < 0 .or. &
+            any(.not. ieee_is_finite([wheel%center,wheel%angle,wheel%velocity,wheel%spin,wheel%force, &
+            wheel%torque,wheel%force_sum,wheel%torque_sum]))) exit
+        found = .true.
+        lowest = -wheel_parts(wheel)
+        inquire(unit=unit,pos=position)
+      end if
+      if (present(wheel_found)) wheel_found = found
       if (position /= bytes-7) exit
       if (.not. valid_particle_data(p)) exit
       if (c%row(1) /= 1 .or. c%row(n+1) /= c%n+1) exit
@@ -164,7 +215,7 @@ contains
         end if
         do k=c%row(i),c%row(i+1)-1
           j = c%item(k)%j
-          if (c%item(k)%i /= i .or. j < 0 .or. j > n .or. (j /= 0 .and. j <= i)) then
+          if (c%item(k)%i /= i .or. j < lowest .or. j > n .or. (j > 0 .and. j <= i)) then
             error = 'Invalid contact indices in checkpoint.'
             exit
           end if
