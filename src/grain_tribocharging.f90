@@ -136,6 +136,8 @@ contains
     do k = 1, contacts%n
       i = contacts%item(k)%i
       j = contacts%item(k)%j
+      ! Wheel parts (j < 0) carry no charge; [wheel] excludes [tribocharging].
+      if (j < 0) cycle
       if (j == 0 .and. .not. settings%floor_exchange) cycle
       field = 0.0_dp
       field_current = .false.

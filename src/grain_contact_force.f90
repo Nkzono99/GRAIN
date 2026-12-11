@@ -19,6 +19,7 @@ module grain_contact_force
   use grain_parallel, only: worker_count
   use grain_mpi, only: mpi_rank, mpi_size, gather_mpi_reals
   use grain_contact_exchange, only: contact_exchange_layout, discard_remote_springs
+  use grain_wheel, only: wheel_lever, wheel_surface_velocity, wheel_wall_radius
   implicit none
   private
   public :: contact_model_t, contact_coefficients, update_forces, evaluate_contact
@@ -36,7 +37,7 @@ contains
     character(len=:), allocatable, intent(out) :: error
     real(dp), intent(in), optional :: history_velocity(:, :), history_omega(:, :)
     logical, intent(in), optional :: reuse_geometry
-    real(dp) :: reference, force(3), moment(3), young, wall_young, work
+    real(dp) :: reference, force(3), moment(3), young, wall_young, work, wheel_work
     integer :: i, j, k, workers
     logical :: reuse, distributed
 
@@ -58,8 +59,10 @@ contains
       wall_young = 1/((1-model%poisson**2)/model%young + (1-model%wall_poisson**2)/model%wall_young)
       work = 0
       if (model%adhesion%model == 'jkr') work = model%adhesion%work
+      wheel_work = 0
+      if (model%wheel_adhesion) wheel_work = work
       call rebuild_contacts(particles, domain, contacts, error, work, young, wall_young, &
-        reuse_mdr_history=model%tangential == 'mdr')
+        reuse_mdr_history=model%tangential == 'mdr', wheel_work=wheel_work)
       if (allocated(error)) return
       if (allocated(particles%owner) .and. model%adhesion%model == 'constant') &
         call share_clump_adhesion(particles, domain, contacts, model%adhesion%clump_merge_ratio)
@@ -148,7 +151,7 @@ contains
     subroutine refresh_contact(k)
       integer, intent(in) :: k
       integer :: i, j
-      real(dp) :: vi(3), vj(3), wi(3), wj(3)
+      real(dp) :: vi(3), vj(3), wi(3), wj(3), lever(3), surface(3)
 
       associate (contact => contacts%item(k))
         if (reuse) call current_geometry_as_previous(contact)
@@ -165,6 +168,22 @@ contains
           wj = particles%omega(:, j)
           if (present(history_velocity)) vj = history_velocity(:, j)
           if (present(history_omega)) wj = history_omega(:, j)
+        else if (j < 0) then
+          ! Wheel part: the wall moves with the wheel surface at the contact point.
+          associate (wheel => domain%wheel)
+            lever = wheel_lever(wheel, domain%lengths, particles%position(:, i), contact%shift, &
+              contact%arm_i, contact%normal)
+            surface = wheel_surface_velocity(wheel, lever, mid=.false.)
+            vj = surface
+            wj = [0.0_dp, wheel%spin, 0.0_dp]
+            if (present(history_velocity)) then
+              vj = wheel_surface_velocity(wheel, lever, mid=.true.)
+              wj = [0.0_dp, wheel%spin_mid, 0.0_dp]
+            end if
+            call evaluate_contact(particles, model, contact, reference, dt, vi-vj, wi, wj, surface, &
+              [0.0_dp, wheel%spin, 0.0_dp], wheel_wall_radius(wheel, j, contact%normal))
+          end associate
+          return
         end if
         call evaluate_contact(particles, model, contact, reference, dt, vi-vj, wi, wj)
       end associate
