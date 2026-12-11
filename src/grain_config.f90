@@ -10,6 +10,7 @@ module grain_config
   use grain_orientation, only: valid_orientation
   use grain_vibration, only: vibration_t, vibration_end
   use grain_tribocharging, only: tribocharging_t
+  use grain_wheel, only: wheel_outer_radius, wheel_floor_clearance
   use tomlf, only: toml_table, toml_array, toml_key, toml_error, toml_parse, toml_serialize, get_value, toml_len => len
   implicit none
   private
@@ -43,6 +44,10 @@ module grain_config
     character(len=:), allocatable :: diagnostics_file, summary_file
     character(len=:), allocatable :: checkpoint_file, restart_file, signature, snapshot_prefix
     integer :: checkpoint_interval = 0, snapshot_interval = 0
+    ! [wheel] lives in domain%wheel. Its settings bind a checkpoint through
+    ! wheel_signature, so a bed checkpoint without a wheel can receive one.
+    character(len=:), allocatable :: wheel_file, wheel_signature
+    integer :: wheel_interval = 1000
     ! checkpoint.resume: "off" or "auto". read_config sets resuming when "auto" finds
     ! checkpoint.file; restart_file then names that file.
     character(len=4) :: resume = 'off'
@@ -96,6 +101,7 @@ contains
       if (config%resuming) config%restart_file = config%checkpoint_file
     end if
     call resolve_path(filename,config%snapshot_prefix)
+    call resolve_path(filename,config%wheel_file)
     call resolve_path(filename,config%shape_file)
     do i=1,size(config%shape_files)
       shape_path=trim(config%shape_files(i))
@@ -135,7 +141,7 @@ contains
 
     call check_keys(table, [character(len=16) :: 'run', 'domain', 'particles', 'output', &
       'material', 'contact', 'rolling', 'adhesion', 'deposition', 'checkpoint', 'vibration', &
-      'tribocharging', 'levelset'], '', error)
+      'tribocharging', 'levelset', 'wheel'], '', error)
     if (allocated(error)) return
 
     call get_section(table, 'run', section, error)
@@ -264,11 +270,14 @@ contains
     config%snapshot_prefix = ''
     config%checkpoint_file = ''
     config%restart_file = ''
+    config%wheel_file = ''
+    config%wheel_signature = ''
     if (table%has_key('output')) then
       call get_section(table, 'output', section, error)
       if (allocated(error)) return
       call check_keys(section, [character(len=20) :: 'particles_file', 'contacts_file', &
-        'diagnostics_file','summary_file','snapshot_prefix','snapshot_interval'], 'output.', error)
+        'diagnostics_file','summary_file','snapshot_prefix','snapshot_interval','wheel_file', &
+        'wheel_interval'], 'output.', error)
       if (allocated(error)) return
       if (section%has_key('particles_file')) then
         call get_value(section, 'particles_file', config%particles_file, stat=stat)
@@ -312,6 +321,19 @@ contains
         if (config%summary_file == config%particles_file .or. config%summary_file == config%contacts_file .or. &
           config%summary_file == config%diagnostics_file) error = 'output filenames must differ.'
       end if
+      call read_path(section,'wheel_file',config%wheel_file,error)
+      if (section%has_key('wheel_interval')) &
+        call read_integer(section,'wheel_interval',config%wheel_interval,1,error)
+      if (allocated(error)) return
+      if (section%has_key('wheel_interval') .and. len(config%wheel_file) == 0) &
+        error = 'output.wheel_interval requires output.wheel_file.'
+      if (len(config%wheel_file) > 0) then
+        if (config%wheel_file == config%particles_file .or. config%wheel_file == config%contacts_file .or. &
+          config%wheel_file == config%diagnostics_file .or. config%wheel_file == config%summary_file) &
+          error = 'output filenames must differ.'
+        if (.not. table%has_key('wheel')) error = 'output.wheel_file requires [wheel].'
+      end if
+      if (allocated(error)) return
     end if
     if (table%has_key('checkpoint')) then
       call get_section(table,'checkpoint',section,error)
@@ -341,7 +363,8 @@ contains
       end if
       if (len(config%checkpoint_file) > 0) then
         if (config%checkpoint_file == config%particles_file .or. config%checkpoint_file == config%contacts_file .or. &
-            config%checkpoint_file == config%diagnostics_file .or. config%checkpoint_file == config%summary_file) &
+            config%checkpoint_file == config%diagnostics_file .or. config%checkpoint_file == config%summary_file .or. &
+            config%checkpoint_file == config%wheel_file) &
           error = 'checkpoint.file must differ from output files.'
       end if
     end if
@@ -364,10 +387,14 @@ contains
     if (allocated(error)) return
     if (table%has_key('levelset')) call read_levelset_settings(table,config,error)
     if (allocated(error)) return
+    if (table%has_key('wheel')) call read_wheel_settings(table,config,error)
+    if (allocated(error)) return
     ! Bind checkpoints to every physical/deposition setting; output paths,
     ! restart controls and the final step limit may change on continuation.
+    ! [wheel] is bound separately (wheel_signature in the checkpoint's wheel block).
     call table%delete('output')
     call table%delete('checkpoint')
+    call table%delete('wheel')
     call get_value(table,'run',section)
     call section%delete('steps')
     config%signature = toml_serialize(table)
@@ -568,6 +595,159 @@ contains
       end if
     end associate
   end subroutine read_tribocharging_settings
+
+  subroutine read_wheel_settings(table,config,error)
+    type(toml_table), intent(inout) :: table
+    type(config_t), intent(inout) :: config
+    character(len=:), allocatable, intent(inout) :: error
+    type(toml_table), pointer :: section
+    character(len=:), allocatable :: name
+    real(dp) :: slip, rmax, gap, young, outer
+    integer :: stat
+    call get_section(table,'wheel',section,error)
+    if (allocated(error)) return
+    call check_keys(section,[character(len=20) :: 'radius','width','center','speed','slip','angular_velocity', &
+      'start_time','ramp_time','vertical','load','mass','friction','adhesion','grousers','grouser_height', &
+      'grouser_thickness','initial_angle'],'wheel.',error)
+    if (allocated(error)) return
+    if (config%contact%normal == 'none') then
+      error = '[wheel] requires an active contact.normal model.'
+    else if (len(config%shape_file) > 0 .or. size(config%shape_files) > 0) then
+      error = '[wheel] supports spheres only; rigid clumps and level-set bodies are not implemented.'
+    else if (table%has_key('deposition')) then
+      error = '[wheel] cannot be combined with [deposition]; load the bed with explicit positions or a checkpoint.'
+    else if (config%vibration%enabled) then
+      error = '[wheel] cannot be combined with [vibration].'
+    else if (config%tribocharging%model /= 'none') then
+      error = '[wheel] cannot be combined with [tribocharging].'
+    end if
+    if (allocated(error)) return
+    associate (w => config%domain%wheel)
+      call read_real(section,'radius','wheel.radius',w%radius,error)
+      call read_vector(section,'center','wheel.center',w%initial_center,error)
+      call read_real(section,'speed','wheel.speed',w%speed,error)
+      if (section%has_key('width')) call read_real(section,'width','wheel.width',w%width,error)
+      if (section%has_key('start_time')) call read_real(section,'start_time','wheel.start_time',w%start_time,error)
+      if (section%has_key('ramp_time')) call read_real(section,'ramp_time','wheel.ramp_time',w%ramp_time,error)
+      if (section%has_key('initial_angle')) &
+        call read_real(section,'initial_angle','wheel.initial_angle',w%initial_angle,error)
+      if (section%has_key('grousers')) call read_integer(section,'grousers',w%grousers,0,error)
+      if (allocated(error)) return
+      if (w%radius <= 0) then
+        error = 'wheel.radius must be positive.'
+      else if (w%width < 0) then
+        error = 'wheel.width must be nonnegative (0: the rim spans the periodic y length).'
+      else if (w%speed < 0) then
+        error = 'wheel.speed must be nonnegative (the wheel rolls along +x).'
+      else if (w%start_time < 0 .or. w%ramp_time < 0) then
+        error = 'wheel.start_time and wheel.ramp_time must be nonnegative.'
+      else if (w%grousers > 360) then
+        error = 'wheel.grousers must be between 0 and 360.'
+      end if
+      if (allocated(error)) return
+
+      if (section%has_key('slip') .eqv. section%has_key('angular_velocity')) then
+        error = 'wheel requires exactly one of slip and angular_velocity.'
+        return
+      end if
+      if (section%has_key('slip')) then
+        call read_real(section,'slip','wheel.slip',slip,error)
+        if (allocated(error)) return
+        if (slip < 0 .or. slip >= 1) then
+          error = 'wheel.slip must be in [0, 1).'
+          return
+        end if
+        w%target_spin = w%speed/(w%radius*(1-slip))
+      else
+        call read_real(section,'angular_velocity','wheel.angular_velocity',w%target_spin,error)
+        if (allocated(error)) return
+      end if
+
+      name = 'fixed'
+      if (section%has_key('vertical')) then
+        call get_value(section,'vertical',name,stat=stat)
+        if (stat /= 0 .or. .not. allocated(name)) name = ''
+      end if
+      select case (name)
+      case ('fixed')
+        if (section%has_key('load') .or. section%has_key('mass')) &
+          error = 'wheel.load and wheel.mass apply only to vertical = "load".'
+      case ('load')
+        w%load_mode = .true.
+        call read_real(section,'load','wheel.load',w%load,error)
+        call read_real(section,'mass','wheel.mass',w%mass,error)
+        if (.not. allocated(error) .and. (w%load <= 0 .or. w%mass <= 0)) &
+          error = 'wheel.load and wheel.mass must be positive.'
+      case default
+        error = 'wheel.vertical must be "fixed" or "load".'
+      end select
+      if (allocated(error)) return
+
+      config%contact%wheel_friction = config%contact%friction
+      if (section%has_key('friction')) then
+        call read_real(section,'friction','wheel.friction',config%contact%wheel_friction,error)
+        if (allocated(error)) return
+        if (config%contact%wheel_friction < 0) then
+          error = 'wheel.friction must be nonnegative.'
+          return
+        end if
+      end if
+      if (section%has_key('adhesion')) then
+        call get_value(section,'adhesion',config%contact%wheel_adhesion,stat=stat)
+        if (stat /= 0) then
+          error = 'wheel.adhesion must be a boolean.'
+        else if (config%contact%adhesion%model == 'none') then
+          error = 'wheel.adhesion requires an [adhesion] model.'
+        end if
+        if (allocated(error)) return
+      end if
+
+      if (w%grousers > 0) then
+        call read_real(section,'grouser_height','wheel.grouser_height',w%grouser_height,error)
+        call read_real(section,'grouser_thickness','wheel.grouser_thickness',w%grouser_thickness,error)
+        if (allocated(error)) return
+        if (w%grouser_height <= 0 .or. w%grouser_thickness <= 0) then
+          error = 'wheel.grouser_height and grouser_thickness must be positive.'
+        else if (w%grouser_thickness >= w%radius) then
+          error = 'wheel.grouser_thickness must be smaller than wheel.radius.'
+        end if
+      else if (section%has_key('grouser_height') .or. section%has_key('grouser_thickness')) then
+        error = 'wheel.grouser_height and grouser_thickness require grousers > 0.'
+      end if
+      if (allocated(error)) return
+
+      ! One wheel image per sphere: the contact envelope must fit in half a period.
+      rmax = config%radius
+      if (size(config%radii) > 0) rmax = max(rmax, maxval(config%radii))
+      gap = 0
+      if (config%contact%adhesion%model == 'jkr' .and. config%contact%wheel_adhesion) then
+        young = 1/((1-config%contact%poisson**2)/config%contact%young + &
+          (1-config%contact%wall_poisson**2)/config%contact%wall_young)
+        gap = jkr_gap(rmax,young,config%contact%adhesion%work)
+      end if
+      outer = wheel_outer_radius(w)
+      if (w%width <= 0 .and. .not. config%domain%periodic(2)) then
+        error = 'wheel.width = 0 (the rim spans the y period) requires periodic y.'
+      else if (config%domain%periodic(1) .and. config%domain%lengths(1) <= 2*outer+4*rmax+2*gap) then
+        error = 'domain.lengths x must exceed the wheel diameter including grousers plus four particle radii ' &
+          //'(unique wheel image).'
+      else if (config%domain%periodic(2) .and. w%width > 0 .and. &
+          config%domain%lengths(2) <= w%width+4*rmax+2*gap) then
+        error = 'domain.lengths y must exceed wheel.width plus four particle radii (unique wheel image).'
+      end if
+      if (allocated(error)) return
+      w%enabled = .true.
+      w%center = w%initial_center
+      w%angle = w%initial_angle
+      if (config%domain%floor%enabled) then
+        if (wheel_floor_clearance(w, config%domain%floor) <= 0) then
+          error = 'The wheel overlaps the floor at the start; raise wheel.center.'
+          return
+        end if
+      end if
+    end associate
+    config%wheel_signature = toml_serialize(section)
+  end subroutine read_wheel_settings
 
   subroutine read_levelset_settings(table,config,error)
     type(toml_table), intent(inout) :: table
