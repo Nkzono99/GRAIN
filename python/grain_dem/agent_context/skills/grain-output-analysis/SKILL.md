@@ -1,6 +1,6 @@
 ---
 name: grain-output-analysis
-description: Inspect GRAIN run outputs, distinguish geometry convergence from full rest or a step limit, compare seeded packings, and prepare BEACH geometry exports.
+description: Inspect GRAIN run outputs, distinguish geometry convergence from full rest or a step limit, compare seeded packings, and prepare BEACH geometry exports. Use when asked whether a GRAIN run settled, to analyse or compare packings, or to hand a packing to BEACH, for example 「GRAIN の結果を見て」「静止したか確認して」「BEACH 用に書き出して」.
 ---
 
 # GRAIN output analysis
@@ -21,11 +21,13 @@ Read [output and input conventions](../../references/workflow.md) before interpr
 - Report the seed count and actual conditions; do not generalize a three-seed pilot to all amplitudes.
 - Use `grain analyse` with the frozen config and contacts. Store scripts, figures and conclusions
   in the runops analysis directory appropriate to the compared runs.
+  `grain analyse` and `grain export-beach` handle sphere runs only; they stop with an error
+  when the config sets `particles.shape_file` or `shape_files`.
 - Use `grain export-beach` with a BEACH template for a complete plasma case.
   Inspect radius shrink/overlap corrections and object-ID mapping in the adjacent `.export.json`.
   Validate the resulting case with BEACH before running its charging calculation.
 - Preserve particle IDs, radii, angular velocities and quaternions. Meshes are generated for display
-  or BEACH export; GRAIN evolves analytic spheres. A snapshot cannot replace a restart checkpoint.
+  or BEACH export; the solver state is analytic spheres (rigid bodies when a shape file is set). A snapshot cannot replace a restart checkpoint.
 - Before deleting trajectories, confirm the required animation/pre-vibration evidence is archived.
   Adapter keep patterns retain final state, diagnostics and checkpoint; intermediate snapshots are disposable.
 

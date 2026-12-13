@@ -1,6 +1,6 @@
 ---
 name: grain-case-design
-description: Create or review GRAIN DEM parameter files and runops cases for sphere deposition, radius distributions, vibration comparisons, and checkpoint continuation.
+description: Create or review GRAIN DEM parameter files (grain.toml) and runops cases for sphere deposition, radius distributions, vibration comparisons, job resources and checkpoint continuation. Use when asked to set up, change or extend a GRAIN run, for example 「GRAIN のケースを作って」「振動あり・なしを比べたい」「堆積の計算を続きから延長して」.
 ---
 
 # GRAIN case design
@@ -16,7 +16,7 @@ Read [workflow and inputs](../../references/workflow.md) for paths, units and re
   deposition, vibration and stopping criteria. Keep unspecified physical choices explicit in the case.
 - For a matched vibration comparison, vary only `vibration.amplitude` within each seed;
   use identical start, duration, ramp and adhesion procedure in the zero-amplitude control.
-- `kinetic_scope="translation"` accepts static sphere geometry with possible free spin.
+- `deposition.kinetic_scope = "translation"` accepts static sphere geometry with possible free spin.
   Use it when requested for geometry preparation; use `"total"` for full mechanical rest.
   Always preserve angular velocities and orientations.
 - Preserve dt convergence and contact-overlap checks. A completed scheduler job is not proof of settling.
