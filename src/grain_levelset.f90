@@ -293,7 +293,7 @@ contains
     real(dp), intent(in) :: q(3)
     real(dp), intent(out) :: phi, grad(3)
     logical, intent(out), optional :: inside
-    real(dp) :: u(3), t(3), w(0:3,3), d(0:3,3), c, xy(4,0:3,0:3), z(4), field(4)
+    real(dp) :: u(3), t(3), w(0:3,3), d(0:3,3), s, sx, sy, sz, c, ww(0:3,0:3), dw(0:3,0:3), wd(0:3,0:3)
     integer :: base(3), a, b, e, axis
     u = (q-shape%origin)/shape%pitch
     if (any(u < 1) .or. any(u > real(shape%n-3, dp))) then
@@ -316,29 +316,29 @@ contains
         d(3,axis) = x**2/2
       end associate
     end do
-    ! Four independent lanes (value and three derivatives) use the same
-    ! coefficient. Retain both the x-y-z product order and the stencil order.
+    ! Products of the x and y weights, as in the left-to-right product w_x w_y w_z c.
     do b = 0, 3
       do a = 0, 3
-        xy(1,a,b) = w(a,1)*w(b,2)
-        xy(2,a,b) = d(a,1)*w(b,2)
-        xy(3,a,b) = w(a,1)*d(b,2)
-        xy(4,a,b) = xy(1,a,b)
+        ww(a,b) = w(a,1)*w(b,2)
+        dw(a,b) = d(a,1)*w(b,2)
+        wd(a,b) = w(a,1)*d(b,2)
       end do
     end do
-    field = 0
+    s = 0; sx = 0; sy = 0; sz = 0
     ! Grid index g (0-based) is array index g+1; the stencil is base-1 .. base+2.
     do e = 0, 3
-      z = [w(e,3), w(e,3), w(e,3), d(e,3)]
       do b = 0, 3
         do a = 0, 3
           c = shape%coef(base(1)+a, base(2)+b, base(3)+e)
-          field = field+xy(:,a,b)*z*c
+          s = s+ww(a,b)*w(e,3)*c
+          sx = sx+dw(a,b)*w(e,3)*c
+          sy = sy+wd(a,b)*w(e,3)*c
+          sz = sz+ww(a,b)*d(e,3)*c
         end do
       end do
     end do
-    phi = field(1)
-    grad = field(2:4)/shape%pitch
+    phi = s
+    grad = [sx, sy, sz]/shape%pitch
   end subroutine
 
   subroutine build_clusters(shape)
@@ -718,7 +718,9 @@ contains
     integer, intent(in) :: shape_id(:)
     type(domain_t), intent(in) :: domain
     type(levelset_settings_t), intent(in) :: settings
-    real(dp), intent(in) :: dt, rot(:,:,:), bound(:)
+    ! Expose the fixed 3 x 3 blocks to the compiler. These rotations are
+    ! applied in both directions at every trial point of the minimisation.
+    real(dp), intent(in) :: dt, rot(3,3,size(bodies%id)), bound(size(bodies%id))
     type(cells_t), intent(in) :: cells
     type(patches_t), intent(in) :: old
     type(search_row_t), target, intent(inout) :: rows(:)

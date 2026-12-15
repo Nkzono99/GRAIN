@@ -406,6 +406,22 @@ diagnostics_file="diagnostics.csv"
         np.testing.assert_allclose(reaction, [last[f"f{a}_n"] for a in "xyz"], atol=1e-11)
         np.testing.assert_allclose(moment, [last[f"torque_{a}_n_m"] for a in "xyz"], atol=1e-11)
 
+    def test_rotating_grouser_enters_contact(self):
+        # The centre separation is fixed before first contact. The initially
+        # empty list must be invalidated by rotation of the plate alone.
+        for skin in (0, 0.01, 0.04):
+            name = f"sweep-{skin}"
+            self.wheel_case(name, [20.0, 6.0, 3.0], center=self.plate_center(), shape="compact-01.levelset",
+                            speed=0.0, spin=10.0, wheel=self.PLATES + "initial_angle=-0.22", steps=2400,
+                            extra=f"[levelset]\nlist_skin={skin}\n")
+            rows = self.table(self.root / name / "wheel.csv")
+            self.assertEqual(rows[0]["contacts"], 0)
+            self.assertTrue(any(row["contacts"] > 0 and row["fz_n"] > 0 for row in rows))
+            if skin:
+                for filename in ("particles.csv", "contacts.csv", "wheel.csv", "summary.json", "diagnostics.csv"):
+                    self.assertEqual((self.root / "sweep-0" / filename).read_bytes(),
+                                     (self.root / name / filename).read_bytes(), filename)
+
     def test_wheel_load_crossing_and_restart(self):
         pos = [0.001, 6.0, 5.005]
         load = 'vertical="load"\nload=25.0\nmass=10.0'
