@@ -196,28 +196,35 @@ contains
     call prefilter(shape)
   end subroutine
 
-  ! Within a grid cell the trilinear d phi/dx is a weighted mean of the cell's x differences, so
-  ! |grad phi| <= |(Dx, Dy, Dz)|/pitch with D the largest difference along each axis.
+  ! The gradient of a trilinear interpolant is itself multi-affine.
+  ! Its norm is bounded by the largest corner norm. At each vertex, take
+  ! the larger incident edge difference along each axis. This avoids combining
+  ! unrelated extrema from different parts of the grid into a loose bound.
   subroutine lipschitz_bound(shape)
     type(levelset_shape_t), intent(inout) :: shape
-    real(dp) :: d(3)
-    integer :: i, j, k, workers
+    real(dp) :: dx, dy, dz, centre, largest
+    integer :: i, j, k, workers, nx, ny, nz
     workers = worker_count(size(shape%phi), 32768)
-    d = 0
+    nx = shape%n(1)
+    ny = shape%n(2)
+    nz = shape%n(3)
+    largest = 0
     !$omp parallel do default(none) if(workers > 1) num_threads(workers) schedule(static) &
-    !$omp& shared(shape) private(i,j) reduction(max:d)
-    do k = 1, shape%n(3)
-      do j = 1, shape%n(2)
-        do i = 1, shape%n(1)
-          if (i > 1) d(1) = max(d(1), abs(real(shape%phi(i,j,k), dp)-real(shape%phi(i-1,j,k), dp)))
-          if (j > 1) d(2) = max(d(2), abs(real(shape%phi(i,j,k), dp)-real(shape%phi(i,j-1,k), dp)))
-          if (k > 1) d(3) = max(d(3), abs(real(shape%phi(i,j,k), dp)-real(shape%phi(i,j,k-1), dp)))
+    !$omp& shared(shape,nx,ny,nz) private(i,j,centre,dx,dy,dz) reduction(max:largest)
+    do k = 1, nz
+      do j = 1, ny
+        do i = 1, nx
+          centre = shape%phi(i,j,k)
+          dx = max(abs(centre-shape%phi(max(1,i-1),j,k)), abs(centre-shape%phi(min(nx,i+1),j,k)))
+          dy = max(abs(centre-shape%phi(i,max(1,j-1),k)), abs(centre-shape%phi(i,min(ny,j+1),k)))
+          dz = max(abs(centre-shape%phi(i,j,max(1,k-1))), abs(centre-shape%phi(i,j,min(nz,k+1))))
+          largest = max(largest, dx*dx+dy*dy+dz*dz)
         end do
       end do
     end do
     !$omp end parallel do
     ! Small allowance for rounding in the interpolation.
-    shape%lipschitz = max(1.0_dp, (1+1e-6_dp)*norm2(d)/shape%pitch)
+    shape%lipschitz = max(1.0_dp, (1+1e-6_dp)*sqrt(largest)/shape%pitch)
   end subroutine
 
   ! Interpolating cubic B-spline coefficients (Unser 1993): a causal and an anticausal
@@ -1199,10 +1206,23 @@ contains
       call move_alloc(values, to%value)
     end subroutine
 
+    ! For a change A of relative rotation the two nonzero singular values
+    ! are equal. A row-sum bound on A^T A is tighter than the Frobenius norm
+    ! for such a matrix and also holds for imperfectly normalised poses.
+    pure real(dp) function rotation_bound(a)
+      real(dp), intent(in) :: a(3,3)
+      real(dp) :: xy, yz, xz, r(3)
+      xy = abs(dot_product(a(:,1), a(:,2)))
+      yz = abs(dot_product(a(:,2), a(:,3)))
+      xz = abs(dot_product(a(:,1), a(:,3)))
+      r = sum(a*a, dim=1)+[xy+xz, xy+yz, yz+xz]
+      rotation_bound = sqrt(maxval(r))
+    end function
+
     ! True while no node of the pair has moved more than skin + spare relative to the other surface,
     ! since the list was built. A node of i at r_i n in i's frame sits at
     ! R_j^T (R_i r_i n - s) in j's (world units); its displacement is at most
-    ! |R_j^T R_i - R_j0^T R_i0| r_i bound_i + |R_j^T s - R_j0^T s0| (Frobenius norm), and
+    ! |R_j^T R_i - R_j0^T R_i0| r_i bound_i + |R_j^T s - R_j0^T s0| (operator norm), and
     ! likewise for nodes of j (the transposed matrix, the same norm). On the floor the height
     ! of the centre and the floor normal in the body frame bound it.
     logical function current(list, i, j, s, skin, moved_i, moved_j) result(ok)
@@ -1218,20 +1238,20 @@ contains
       if (list%id_i /= bodies%id(i)) return
       if (j > 0) then
         if (list%id_j /= bodies%id(j)) return
-        turn = norm2(matmul(transpose(rot(:,:,j)), rot(:,:,i))-list%relative)
-        moved_i = turn*bodies%radius(i)*shapes(shape_id(i))%bound &
+        turn = rotation_bound(matmul(transpose(rot(:,:,j)), rot(:,:,i))-list%relative)
+        moved_i = turn*bound(i) &
           +norm2(matmul(transpose(rot(:,:,j)), s)-list%shift_i)
         if (moved_i > skin+list%spare) return
-        moved_j = turn*bodies%radius(j)*shapes(shape_id(j))%bound &
+        moved_j = turn*bound(j) &
           +norm2(matmul(transpose(rot(:,:,i)), s)-list%shift_j)
         if (moved_j > skin+list%spare) return
       else if (j < 0) then
         ! Rotation about y leaves the rim's distance unchanged. Plates turn
         ! with the wheel, so compare poses in the co-rotating frame.
         if (j == -1) then
-          moved_i = norm2(rot(:,:,i)-list%relative)*bound(i)+norm2(s-list%shift_i)
+          moved_i = rotation_bound(rot(:,:,i)-list%relative)*bound(i)+norm2(s-list%shift_i)
         else
-          moved_i = norm2(matmul(transpose(wheel_rot), rot(:,:,i))-list%relative)*bound(i) &
+          moved_i = rotation_bound(matmul(transpose(wheel_rot), rot(:,:,i))-list%relative)*bound(i) &
             +norm2(matmul(transpose(wheel_rot), s)-list%shift_i)
         end if
         if (moved_i > skin+list%spare) return
