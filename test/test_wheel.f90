@@ -314,6 +314,7 @@ contains
     integer, parameter :: n = 5
     type(particles_t) :: p
     type(domain_t) :: d
+    type(wheel_t) :: summed
     type(contacts_t) :: contacts
     type(contact_model_t) :: model
     character(len=:), allocatable :: error
@@ -352,7 +353,7 @@ contains
     call place_wheel(d%wheel, d%lengths, d%periodic)
     call update_forces(p, d, model, contacts, 0.0_dp, error)
     call no_error(error)
-    call wheel_reaction(d%wheel, d%lengths, d%periodic, p, contacts)
+    call wheel_reaction(d%wheel, contacts)
     walls = 0
     do k = 1, contacts%n
       call check(contacts%item(k)%j < 0, 'only wheel contacts')
@@ -365,6 +366,11 @@ contains
         call step_dem(p, d, model, contacts, 2e-8_dp, error)
         call no_error(error)
       end if
+      summed = d%wheel
+      call wheel_reaction(summed, d%lengths, d%periodic, p, contacts)
+      call check(summed%contacts == d%wheel%contacts, 'reaction contact count')
+      call check(all(summed%force == d%wheel%force), 'in-loop and standalone reaction forces')
+      call check(all(summed%torque == d%wheel%torque), 'in-loop and standalone reaction torques')
       total = 0
       moment = 0
       do i = 1, n

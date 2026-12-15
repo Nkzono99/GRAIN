@@ -17,6 +17,10 @@ module grain_wheel
   public :: wheel_lever, wheel_surface_velocity, wheel_drive_factor, place_wheel, begin_wheel_step
   public :: end_wheel_step, wheel_reaction, sample_wheel, wheel_floor_clearance, wheel_applied_slip, wheel_travel
 
+  interface wheel_reaction
+    module procedure accumulated_reaction, sum_wheel_contacts
+  end interface
+
   type :: wheel_t
     logical :: enabled = .false.
     ! Geometry [m]: rim radius and width (0: the rim spans the periodic y length
@@ -393,12 +397,22 @@ contains
     if (wheel%load_mode) wheel%velocity(3) = wheel%velocity_mid(3)+0.5_dp*dt*(wheel%force(3)-wheel%load)/wheel%mass
   end subroutine end_wheel_step
 
+  ! The two-argument form is for use immediately after update_forces.
+  ! A standalone contact list can still be reduced with the explicit geometry.
+  subroutine accumulated_reaction(wheel, contacts)
+    type(wheel_t), intent(inout) :: wheel
+    type(contacts_t), intent(in) :: contacts
+    wheel%force = contacts%wheel_force
+    wheel%torque = contacts%wheel_torque
+    wheel%contacts = contacts%wheel_contacts
+  end subroutine accumulated_reaction
+
   ! Reaction of the current contact forces on the wheel, summed in contact
   ! order. The contact list and its forces are the same on every rank. Only
   ! the rows of spheres the search could pair with the wheel (the same reach,
   ! the same positions) are read; wheel contacts end each row. The threads only
   ! mark those rows, so the sum does not depend on the thread count.
-  subroutine wheel_reaction(wheel, lengths, periodic, particles, contacts)
+  subroutine sum_wheel_contacts(wheel, lengths, periodic, particles, contacts)
     type(wheel_t), intent(inout) :: wheel
     real(dp), intent(in) :: lengths(3)
     logical, intent(in) :: periodic(3)
@@ -438,7 +452,7 @@ contains
         end associate
       end do
     end do
-  end subroutine wheel_reaction
+  end subroutine sum_wheel_contacts
 
   ! Add the reaction at the end of a step to the sums for the next output row.
   subroutine sample_wheel(wheel)

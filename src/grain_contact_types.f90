@@ -43,6 +43,9 @@ module grain_contact_types
     type(contact_t), allocatable :: item(:)
     logical :: history_distributed = .false.    ! MDR evaluation history lives on the contact's owner rank
     type(neighbor_list_t), allocatable :: neighbors
+    ! Reaction from the most recent call to update_forces.
+    real(dp) :: wheel_force(3) = 0, wheel_torque(3) = 0
+    integer :: wheel_contacts = 0
   end type contacts_t
 contains
   pure subroutine current_geometry_as_previous(contact)

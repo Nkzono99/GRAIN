@@ -37,7 +37,7 @@ contains
     character(len=:), allocatable, intent(out) :: error
     real(dp), intent(in), optional :: history_velocity(:, :), history_omega(:, :)
     logical, intent(in), optional :: reuse_geometry
-    real(dp) :: reference, force(3), moment(3), young, wall_young, work, wheel_work
+    real(dp) :: lever(3), reference, force(3), moment(3), young, wall_young, work, wheel_work
     integer :: i, j, k, workers
     logical :: reuse, distributed, invalid
     integer :: body_workers
@@ -50,6 +50,9 @@ contains
       particles%torque(:, i) = 0.0_dp
     end do
     !$omp end parallel do
+    contacts%wheel_force = 0
+    contacts%wheel_torque = 0
+    contacts%wheel_contacts = 0
     if (model%normal == 'none') then
       contacts%n = 0
       contacts%history_distributed = .false.
@@ -103,6 +106,15 @@ contains
       if (j > 0) then
         particles%force(:, j) = particles%force(:, j) - force
         particles%torque(:, j) = particles%torque(:, j) - contacts%item(k)%arm_j * moment - contacts%item(k)%mr
+      else if (j < 0) then
+        ! All ranks have these contacts, already in reaction order.
+        associate (contact => contacts%item(k))
+          lever = wheel_lever(domain%wheel, domain%lengths, particles%position(:, i), &
+                              contact%shift, contact%arm_i, contact%normal)
+          contacts%wheel_force = contacts%wheel_force-force
+          contacts%wheel_torque = contacts%wheel_torque-cross(lever, force)-contact%mr
+          contacts%wheel_contacts = contacts%wheel_contacts+1
+        end associate
       end if
     end do
     if (model%coulomb) then

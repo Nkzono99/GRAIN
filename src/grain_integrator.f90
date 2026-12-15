@@ -131,7 +131,7 @@ contains
     call update_forces(particles, domain, model, contacts, dt, error, mid%velocity, mid%omega)
     if (allocated(error)) return
     if (domain%wheel%enabled) then
-      call wheel_reaction(domain%wheel, domain%lengths, domain%periodic, particles, contacts)
+      call wheel_reaction(domain%wheel, contacts)
       call end_wheel_step(domain%wheel, dt)
     end if
     !$omp parallel do default(none) if(workers > 1) num_threads(workers) schedule(static) shared(particles, n, mid, half)
@@ -142,6 +142,6 @@ contains
     !$omp end parallel do
     call update_forces(particles, domain, model, contacts, 0.0_dp, error, reuse_geometry=.true.)
     if (allocated(error)) return
-    if (domain%wheel%enabled) call wheel_reaction(domain%wheel, domain%lengths, domain%periodic, particles, contacts)
+    if (domain%wheel%enabled) call wheel_reaction(domain%wheel, contacts)
   end subroutine step_dem
 end module grain_integrator

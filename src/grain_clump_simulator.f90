@@ -623,7 +623,7 @@ contains
       end if
       call update_forces(beads,contact_domain,model,contacts,dt,error,history_v,history_w,reuse_geometry=same_geometry)
       if (allocated(error)) return
-      if (wheel) call wheel_reaction(contact_domain%wheel,cfg%domain%lengths,cfg%domain%periodic,beads,contacts)
+      if (wheel) call wheel_reaction(contact_domain%wheel, contacts)
       ! One writer per body. Preserve the bead order in both sums.
       workers=worker_count(n,128)
       !$omp parallel do default(none) if(workers>1) num_threads(workers) schedule(static) &
