@@ -51,6 +51,24 @@ class LevelSetFiles(unittest.TestCase):
         d = levelset.point_triangle_distance(p, *(np.repeat(t[None], len(p), 0) for t in (a, b, c)))
         np.testing.assert_allclose(d, [0.5, math.sqrt(2), 2.0, math.sqrt(2) / 2])
 
+    def test_surface_nodes_keep_the_first_sample_in_draw_order(self):
+        v, f = box(2.0, 1.0, 0.5)
+        # The box has 87,500 samples spanning two blocks. A second box
+        # far away in all three directions exercises the sparse fallback.
+        for vertices, faces in ((v, f), (np.vstack((v, v + 1e6)), np.vstack((f, f + len(v))))):
+            spacing, seed = 0.04, 97
+            actual, surface_area = levelset.surface_nodes(vertices, faces, spacing, seed)
+            a, b, c = (vertices[faces[:, j]] for j in range(3))
+            areas = np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2
+            self.assertEqual(surface_area, areas.sum())
+            rng = np.random.default_rng(seed)
+            n = math.ceil(20 * surface_area / spacing**2)
+            t = rng.choice(len(faces), size=n, p=areas / surface_area)
+            s, r = np.sqrt(rng.random(n)), rng.random(n)
+            points = (1 - s)[:, None] * a[t] + (s * (1 - r))[:, None] * b[t] + (s * r)[:, None] * c[t]
+            _, first = np.unique(np.floor(points / spacing), axis=0, return_index=True)
+            np.testing.assert_array_equal(actual, points[np.sort(first)])
+
     @unittest.skipUnless(HAVE_SCIPY, "building needs scipy")
     def test_distance_chunks_and_small_mesh(self):
         v, f = box(2.0, 1.0, 0.5)

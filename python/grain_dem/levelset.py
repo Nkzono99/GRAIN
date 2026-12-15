@@ -195,12 +195,33 @@ def surface_nodes(vertices, faces, spacing, seed=0):
     rng = np.random.default_rng(seed)
     n = int(math.ceil(20 * area.sum() / spacing ** 2))
     t = rng.choice(len(faces), size=n, p=area / area.sum())
-    r1, r2 = rng.random(n), rng.random(n)
-    s = np.sqrt(r1)
-    p = (1 - s)[:, None] * a[t] + (s * (1 - r2))[:, None] * b[t] + (s * r2)[:, None] * c[t]
-    cell = np.floor(p / spacing).astype(np.int64)
-    _, first = np.unique(cell, axis=0, return_index=True)
-    return p[np.sort(first)], float(area.sum())
+    # Keep the draw order independent of the block size. Only materialise
+    # coordinates for one block at a time, then for the retained samples.
+    s = np.sqrt(rng.random(n))
+    r = rng.random(n)
+
+    def points(index):
+        i = t[index]
+        u, v = s[index, None], r[index, None]
+        return (1 - u) * a[i] + (u * (1 - v)) * b[i] + (u * v) * c[i]
+
+    # Flatten each integer voxel triplet to a unique key without allocating
+    # the voxel grid. Pad both ends for rounding at triangle boundaries.
+    lo = np.floor(vertices.min(axis=0) / spacing).astype(np.int64) - 1
+    size = np.floor(vertices.max(axis=0) / spacing).astype(np.int64) + 2 - lo
+    if math.prod(map(int, size)) > np.iinfo(np.intp).max:
+        # Widely separated mesh components can exceed the flat index range.
+        cells = np.floor(points(slice(None)) / spacing).astype(np.int64)
+        _, first = np.unique(cells, axis=0, return_index=True)
+    else:
+        keys = np.empty(n, np.intp)
+        block_size = 65536
+        for start in range(0, n, block_size):
+            block = slice(start, start + block_size)
+            cells = np.floor(points(block) / spacing).astype(np.int64) - lo
+            keys[block] = np.ravel_multi_index(cells.T, size)
+        _, first = np.unique(keys, return_index=True)
+    return points(np.sort(first)), float(area.sum())
 
 
 def build(vertices, faces, *, pitch=0.02, margin=0.1, spacing=0.05, seed=0, k=8):
