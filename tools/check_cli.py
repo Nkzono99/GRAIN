@@ -554,7 +554,8 @@ particles_file = "particles.csv"
         state = self.case / "state.bin"
         compact = state.read_bytes()
         size, = struct.unpack_from("=i", compact, 12)
-        old = compact[:12] + struct.pack("=i", len(legacy)) + legacy + compact[16+size:]
+        old = compact[:12] + struct.pack("=i", len(legacy)) + legacy + compact[16+size:-8]
+        old += struct.pack("=q", zlib.adler32(old))
         state.write_bytes(old)
         resume = '[checkpoint]\nfile = "state.bin"\nresume = "auto"\n'
         self.config.write_text(source(4, moved=1000, checkpoint=resume))
