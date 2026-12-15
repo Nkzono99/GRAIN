@@ -2,12 +2,15 @@
 # SPDX-License-Identifier: MPL-2.0
 """Native clump integration checks; run on a compute node."""
 import csv
+import filecmp
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -481,6 +484,24 @@ summary_file = "summary.json"
                 body = self.table(directory / "particles.csv")[0]
                 self.assertLess(abs(float(body["vz"])), 1e-6)
                 self.assertAlmostEqual(float(body["x"]), 50.0, delta=1e-9)
+
+    def test_parallel_proxy_updates_preserve_contact_order(self):
+        # Over 1000 bodies: no quadratic body mask. The first row straddles
+        # the y seam, and the spinning rim touches beads above the floor.
+        positions = "[" + ", ".join(f"[{float(i)}, {2*j + 0.25}, 0.499]"
+                                     for j in range(16) for i in range(64)) + "]"
+        wheel = "center = [32.0, 16.0, 30.998]\nspeed = 0.0\nangular_velocity = 0.01\n"
+        runs = []
+        for threads in ("1", "4"):
+            with patch.dict(os.environ, OMP_NUM_THREADS=threads, OMP_DYNAMIC="FALSE"):
+                runs.append(self.run_wheel("threads-" + threads, DUMBBELL, positions, wheel,
+                                           steps=10, lengths=(66.0, 32.0), floor=True,
+                                           extra='[adhesion]\nmodel="constant"\npull_off_force=0.01\n',
+                                           checkpoint='[checkpoint]\nfile="state.bin"\n'))
+        self.assertGreater(int(self.table(runs[0] / "wheel.csv")[0]["contacts"]), 0)
+        for name in ("particles.csv", "particles.csv.beads.csv", "contacts.csv", "wheel.csv",
+                     "summary.json", "state.bin"):
+            self.assertTrue(filecmp.cmp(runs[0] / name, runs[1] / name, shallow=False), name)
 
     def test_load_mode_on_clumps(self):
         weight = 1.62 * VOLUME

@@ -14,6 +14,7 @@ module grain_clump_simulator
   use grain_deposition, only: deposition_t,deposition_state_t,initialize_deposition,insert_rain,uniform,check_settling
   use grain_rigid, only: clump_shape_t,read_clump,rotation_matrix,rigid_omega,rigid_drift
   use grain_vectors, only: cross
+  use grain_parallel, only: worker_count
   use grain_io, only: diagnostics_file_t,wheel_file_t,write_particles_csv,write_contacts_csv,write_summary
   use grain_checkpoint, only: write_snapshot, write_rigid_checkpoint, read_rigid_checkpoint, checkpoint_shape_identity
   use grain_vibration, only: box_motion,vibration_end
@@ -246,7 +247,7 @@ contains
     if (restarting .and. (wheel_restored .or. .not. wheel)) then
       ! The checkpoint contains the force and torque for the next half kick.
       ! Refresh only derived kinematics and leave saved contact histories alone.
-      call update_proxies()
+      call update_velocities()
     else
       ! A wheel placed on a bed checkpoint adds its contacts to the saved ones.
       call forces(0.0_dp)
@@ -378,8 +379,9 @@ contains
         end do
         call wrap_particles(bodies,cfg%domain,error)
         if (allocated(error)) return
-        call update_proxies()
+        call update_geometry()
         if (allocated(error)) return
+        call update_velocities()
         if (levelset) then
           vh=bodies%velocity
           wh=bodies%omega
@@ -395,7 +397,7 @@ contains
         bodies%velocity=vhalf
         momentum=lhalf
         call kick(cfg%dt/2)
-        ! Positions did not move since the call above (level-set bodies reuse its contacts).
+        ! Neither bodies nor wheel moved during the last kick. Only velocities changed.
         call forces(0.0_dp,same_geometry=.true.)
         if (allocated(error)) return
         completed=step
@@ -532,17 +534,17 @@ contains
         write(map_unit,'(i0,3(",",i0))') i,shape_id(i),first_bead(i),first_bead(i+1)-1
       end do
       close(map_unit)
+      call update_geometry()
     end subroutine
-    subroutine update_proxies()
-      integer :: b,c,shift(3)
+
+    ! Rebuild offsets, wrapped positions and the broad phase once per drift
+    ! or change of bead layout. Kicks leave all three unchanged.
+    subroutine update_geometry()
+      integer :: b,c,shift(3),i,a,h,k,workers
+      real(dp) :: r(3,3)
       integer(i64) :: key(3)
       real(dp) :: separation(3),cutoff
-      if (levelset) then
-        do i=1,n
-          bodies%omega(:,i)=rigid_omega(bodies%orientation(:,i),momentum(:,i),principal(:,i))
-        end do
-        return
-      end if
+      if (levelset) return
       ! Exact broad phase: disjoint body bounds cannot have member contacts.
       ! This avoids repeating periodic-image arithmetic for every distant bead pair.
       if (allocated(beads%owner_neighbors)) then
@@ -556,8 +558,10 @@ contains
           end do
         end do
       end if
+      workers=worker_count(n,128)
+      !$omp parallel do default(none) if(workers>1) num_threads(workers) schedule(static) &
+      !$omp& shared(n,bodies,beads,shape_id,shapes,first_bead,offset) private(r,h,a,k)
       do i=1,n
-        bodies%omega(:,i)=rigid_omega(bodies%orientation(:,i),momentum(:,i),principal(:,i))
         r=rotation_matrix(bodies%orientation(:,i))
         h=shape_id(i)
         do a=1,shapes(h)%n
@@ -565,18 +569,34 @@ contains
           offset(:,k)=matmul(r,shapes(h)%center(:,a))*bodies%radius(i)
           beads%position(:,k)=bodies%position(:,i)+offset(:,k)
           beads%image(:,k)=bodies%image(:,i)
+        end do
+      end do
+      !$omp end parallel do
+      call wrap_particles(beads,cfg%domain,error)
+    end subroutine update_geometry
+
+    subroutine update_velocities()
+      integer :: i,k,workers
+      workers=worker_count(n,128)
+      !$omp parallel do default(none) if(workers>1) num_threads(workers) schedule(static) &
+      !$omp& shared(n,bodies,momentum,principal,levelset,first_bead,beads,offset) private(k)
+      do i=1,n
+        bodies%omega(:,i)=rigid_omega(bodies%orientation(:,i),momentum(:,i),principal(:,i))
+        if (levelset) cycle
+        do k=first_bead(i),first_bead(i+1)-1
           beads%velocity(:,k)=bodies%velocity(:,i)+cross(bodies%omega(:,i),offset(:,k))
           beads%omega(:,k)=bodies%omega(:,i)
         end do
       end do
-      call wrap_particles(beads,cfg%domain,error)
-    end subroutine
+      !$omp end parallel do
+    end subroutine update_velocities
+
     subroutine forces(dt,history_v,history_w,same_geometry)
       real(dp), intent(in) :: dt
       real(dp), optional, intent(in) :: history_v(:,:),history_w(:,:)
       logical, optional, intent(in) :: same_geometry
-      call update_proxies()
-      if (allocated(error)) return
+      integer :: i,k,workers
+      call update_velocities()
       if (levelset) then
         call levelset_forces(bodies,lshapes,shape_id,cfg%domain,model,lset,patches,dt,error,history_v,history_w, &
           same_geometry)
@@ -586,19 +606,22 @@ contains
         end do
         return
       end if
-      call update_forces(beads,contact_domain,model,contacts,dt,error,history_v,history_w)
+      call update_forces(beads,contact_domain,model,contacts,dt,error,history_v,history_w,reuse_geometry=same_geometry)
       if (allocated(error)) return
       if (wheel) call wheel_reaction(contact_domain%wheel,cfg%domain%lengths,cfg%domain%periodic,beads,contacts)
+      ! One writer per body. Preserve the bead order in both sums.
+      workers=worker_count(n,128)
+      !$omp parallel do default(none) if(workers>1) num_threads(workers) schedule(static) &
+      !$omp& shared(n,bodies,beads,gravity_now,first_bead,offset) private(k)
       do i=1,n
         bodies%force(:,i)=bodies%mass(i)*gravity_now
         bodies%torque(:,i)=0
-        h=shape_id(i)
-        do a=1,shapes(h)%n
-          k=first_bead(i)+a-1
+        do k=first_bead(i),first_bead(i+1)-1
           bodies%force(:,i)=bodies%force(:,i)+beads%force(:,k)
           bodies%torque(:,i)=bodies%torque(:,i)+beads%torque(:,k)+cross(offset(:,k),beads%force(:,k))
         end do
       end do
+      !$omp end parallel do
     end subroutine
     subroutine kick(dt)
       real(dp), intent(in) :: dt
