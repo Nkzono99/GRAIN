@@ -707,8 +707,6 @@ contains
       'start_time','ramp_time','vertical','load','mass','friction','adhesion','grousers','grouser_height', &
       'grouser_thickness','initial_angle'],'wheel.',error)
     if (allocated(error)) return
-    ! Spheres and sphere clumps; run_clumps rejects level-set bodies, which only
-    ! the shape file header tells apart.
     if (config%contact%normal == 'none') then
       error = '[wheel] requires an active contact.normal model.'
     else if (table%has_key('deposition')) then

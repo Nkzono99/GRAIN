@@ -556,7 +556,7 @@ summary_file = "summary.json"
     def test_wheel_rejections_for_bodies(self):
         wheel = "center = [33.0, 3.0, 0.0]\nspeed = 0.0\nangular_velocity = 0.0\n"
         error = self.run_wheel("levelset", "GRAINLS1", "[[33.0, 3.0, 31.0]]", wheel, success=False)
-        self.assertIn("level-set bodies are not implemented", error)
+        self.assertIn("Malformed GRAINLS1", error)
         big = "GRAINCLUMP1\n1\n4.18879 1.67 1.67 1.67 2.0\n0 0 0 2.0\n"
         error = self.run_wheel("big", big, "[[33.0, 3.0, 33.0]]", wheel, lengths=(66.0, 10.0), success=False)
         self.assertIn("four bead radii", error)

@@ -261,7 +261,7 @@ contains
     call reject(valid//box//wheel, 'domain.floor_offset')
     call reject(valid//'[domain]'//nl//'lengths = [0.01,0.001,0]'//nl//'periodic_axes = ["x","y"]'//nl//wheel, &
       'contact.normal')
-    ! Sphere clumps take a wheel; the simulator rejects level-set shape files.
+    ! Both rigid formats take a wheel. The simulator reads the shape header.
     call parse_config(replace(rolling, 'positions = [[0, 0, 0.0005], [0.0001, 0, 0.0007]]', &
       'positions = [[0, 0, 0.0005], [0.0001, 0, 0.0007]]'//nl//'shape_file = "rock.clump"'), config, error)
     call success()

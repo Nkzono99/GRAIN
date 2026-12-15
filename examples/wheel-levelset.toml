@@ -1,0 +1,68 @@
+# Short contact test with 24 copies of the measured Apollo 11 compact-01 grain.
+# Build the shape next to this input using the commands in docs/guide/wheel.md.
+# These sparse rows test landing and drive onset, and are unsuitable for measuring traction.
+[run]
+dt = 1e-6
+steps = 14000
+
+[domain]
+lengths = [3.2e-3, 1.5e-3, 0.0]
+periodic_axes = ["x", "y"]
+floor_offset = 0.0
+gravity = [0.0, 0.0, -1.62]
+
+[particles]
+shape_file = "shapes/compact-01.levelset"
+radius = 1e-4
+density = 3000.0
+positions = [
+  [0.0002, 0.00025, 0.00016], [0.0006, 0.00025, 0.00016],
+  [0.0010, 0.00025, 0.00016], [0.0014, 0.00025, 0.00016],
+  [0.0018, 0.00025, 0.00016], [0.0022, 0.00025, 0.00016],
+  [0.0026, 0.00025, 0.00016], [0.0030, 0.00025, 0.00016],
+  [0.0002, 0.00075, 0.00016], [0.0006, 0.00075, 0.00016],
+  [0.0010, 0.00075, 0.00016], [0.0014, 0.00075, 0.00016],
+  [0.0018, 0.00075, 0.00016], [0.0022, 0.00075, 0.00016],
+  [0.0026, 0.00075, 0.00016], [0.0030, 0.00075, 0.00016],
+  [0.0002, 0.00125, 0.00016], [0.0006, 0.00125, 0.00016],
+  [0.0010, 0.00125, 0.00016], [0.0014, 0.00125, 0.00016],
+  [0.0018, 0.00125, 0.00016], [0.0022, 0.00125, 0.00016],
+  [0.0026, 0.00125, 0.00016], [0.0030, 0.00125, 0.00016]
+]
+
+[material]
+young_modulus = 1e7
+poisson_ratio = 0.25
+
+[contact]
+normal = "hertz"
+tangential = "mindlin"
+friction = 0.5
+restitution = 0.5
+
+[wheel]
+radius = 1e-3
+width = 6e-4
+center = [1.4e-3, 7.5e-4, 1.53e-3]
+speed = 0.02
+slip = 0.2
+start_time = 0.0113
+ramp_time = 0.001
+vertical = "load"
+load = 3e-6
+mass = 1e-6
+grousers = 8
+grouser_height = 1.5e-4
+grouser_thickness = 1e-4
+
+[output]
+particles_file = "particles.csv"
+contacts_file = "contacts.csv"
+diagnostics_file = "diagnostics.csv"
+wheel_file = "wheel.csv"
+wheel_interval = 10
+summary_file = "summary.json"
+
+[checkpoint]
+file = "state.bin"
+interval = 5000

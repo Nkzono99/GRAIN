@@ -13,6 +13,7 @@ module grain_wheel
   implicit none
   private
   public :: wheel_t, wheel_parts, wheel_outer_radius, wheel_near, wheel_part_geometry, wheel_wall_radius
+  public :: wheel_part_offset, under_grouser
   public :: wheel_lever, wheel_surface_velocity, wheel_drive_factor, place_wheel, begin_wheel_step
   public :: end_wheel_step, wheel_reaction, sample_wheel, wheel_floor_clearance, wheel_applied_slip, wheel_travel
 
@@ -41,7 +42,7 @@ module grain_wheel
     ! Mean velocity and spin over the last step: the contact history uses them
     ! as it uses the particles' half-step velocities.
     real(dp) :: velocity_mid(3) = 0.0_dp, spin_mid = 0.0_dp
-    ! Reaction of the spheres: force [N], torque about the center [N m], contacts.
+    ! Reaction of the particles: force [N], torque about the center [N m], contacts.
     real(dp) :: force(3) = 0.0_dp, torque(3) = 0.0_dp
     integer :: contacts = 0
     ! Sums over the steps since the last wheel output row.
@@ -120,12 +121,24 @@ contains
     real(dp) :: offset(3)
 
     call wheel_offset(wheel, lengths, periodic, position, offset, shift)
+    call wheel_part_offset(wheel, part, offset, distance, normal, active)
+  end subroutine wheel_part_geometry
+
+  ! Signed distance and surface projection in a fixed wheel image. A level-set
+  ! body must use the same image for all its nodes and for the contact lever.
+  pure subroutine wheel_part_offset(wheel, part, offset, distance, normal, active)
+    type(wheel_t), intent(in) :: wheel
+    integer, intent(in) :: part
+    real(dp), intent(in) :: offset(3)
+    real(dp), intent(out) :: distance, normal(3)
+    logical, intent(out) :: active
+
     if (part == 1) then
       call rim_geometry(wheel, offset, distance, normal, active)
     else
       call grouser_geometry(wheel, part-1, offset, distance, normal, active)
     end if
-  end subroutine wheel_part_geometry
+  end subroutine wheel_part_offset
 
   pure subroutine rim_geometry(wheel, offset, distance, normal, active)
     type(wheel_t), intent(in) :: wheel

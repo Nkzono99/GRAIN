@@ -48,10 +48,11 @@ contains
     ! Active contact model: adhesion stays off until settle_then_adhere switches it on.
     type(contact_model_t) :: model
     type(diagnostics_file_t) :: diagnostics
-    ! The wheel acts on the beads like on spheres; contact_domain carries its state.
+    ! contact_domain carries the current wheel state for beads and surface patches.
     type(wheel_file_t) :: wheel_file
     logical :: wheel, wheel_restored
-    real(dp) :: largest_bead
+    real(dp) :: envelope
+    character(len=:), allocatable :: radii_name
     integer :: n,i,a,k,j,axis,h,ns,ntotal
     integer(i64) :: completed
     integer(i64), allocatable :: shape_identity(:,:)
@@ -59,7 +60,7 @@ contains
     character(len=:), allocatable :: status
     type(levelset_shape_t), allocatable :: lshapes(:)
     type(levelset_settings_t) :: lset
-    type(patches_t) :: patches
+    type(patches_t), allocatable :: patches
     logical :: levelset
     character(len=:), allocatable :: path
 
@@ -100,12 +101,6 @@ contains
         end if
       end if
       if (h==1) levelset=is_levelset_file(path)
-      ! Level-set contacts sample surface nodes against a static floor with cached
-      ! node lists; a moving wheel would need its own node search and wall velocity.
-      if (levelset .and. wheel) then
-        error='[wheel] supports spheres and sphere clumps (GRAINCLUMP1); level-set bodies are not implemented.'
-        return
-      end if
       if (is_levelset_file(path) .neqv. levelset) then
         error='Do not mix level-set (GRAINLS1) and clump (GRAINCLUMP1) shapes in one run.'
         return
@@ -142,6 +137,9 @@ contains
       return
     end if
 
+    ! An unallocated actual argument omits the optional patches argument
+    ! of the rigid checkpoint routines for sphere clumps.
+    if (levelset) allocate(patches)
     lset=levelset_settings_t(cfg%levelset_patch_ratio,cfg%levelset_contact_radius_ratio,cfg%levelset_search_margin, &
       cfg%levelset_list_skin)
     bound=maxval(shapes%bound)
@@ -168,22 +166,28 @@ contains
       end if
     end do
     if (wheel) then
-      ! One wheel image per bead, as for spheres: the largest bead sets the envelope.
+      ! The image is chosen per bead for clumps and per body for level sets.
       scale=cfg%radius
       if (size(cfg%radii)>0) scale=maxval(cfg%radii)
-      largest_bead=0
-      do h=1,ns
-        largest_bead=max(largest_bead,maxval(shapes(h)%radius))
-      end do
-      largest_bead=largest_bead*scale
+      if (levelset) then
+        envelope=scale*max(4*bound,2*(bound+lset%search_margin))
+        radii_name='four bounding radii (or the larger search envelope).'
+      else
+        envelope=0
+        do h=1,ns
+          envelope=max(envelope,maxval(shapes(h)%radius))
+        end do
+        envelope=4*envelope*scale
+        radii_name='four bead radii.'
+      end if
       if (cfg%domain%periodic(1) .and. cfg%domain%lengths(1) <= &
-          2*wheel_outer_radius(cfg%domain%wheel)+4*largest_bead) then
-        error='domain.lengths x must exceed the wheel diameter including grousers plus four bead radii.'
+          2*wheel_outer_radius(cfg%domain%wheel)+envelope) then
+        error='domain.lengths x must exceed the wheel diameter including grousers plus '//radii_name
         return
       end if
       if (cfg%domain%periodic(2) .and. cfg%domain%wheel%width > 0 .and. &
-          cfg%domain%lengths(2) <= cfg%domain%wheel%width+4*largest_bead) then
-        error='domain.lengths y must exceed wheel.width plus four bead radii.'
+          cfg%domain%lengths(2) <= cfg%domain%wheel%width+envelope) then
+        error='domain.lengths y must exceed wheel.width plus '//radii_name
         return
       end if
     end if
@@ -198,16 +202,12 @@ contains
     if (allocated(source%radius_edges)) source%radius_edges=source%radius_edges*bound
     completed=0
     if (restarting) then
-      if (levelset) then
+      if (wheel) then
+        call read_rigid_checkpoint(cfg%restart_file,cfg%signature,max(1,shapes(shape_id)%n),completed,bodies, &
+          momentum,state,shape_identity,contacts,error,patches,contact_domain%wheel,cfg%wheel_signature,wheel_restored)
+      else
         call read_rigid_checkpoint(cfg%restart_file,cfg%signature,max(1,shapes(shape_id)%n),completed,bodies, &
           momentum,state,shape_identity,contacts,error,patches)
-      else if (wheel) then
-        call read_rigid_checkpoint(cfg%restart_file,cfg%signature,shapes(shape_id)%n,completed,bodies, &
-          momentum,state,shape_identity,contacts,error,wheel=contact_domain%wheel, &
-          wheel_signature=cfg%wheel_signature,wheel_found=wheel_restored)
-      else
-        call read_rigid_checkpoint(cfg%restart_file,cfg%signature,shapes(shape_id)%n,completed,bodies, &
-          momentum,state,shape_identity,contacts,error)
       end if
       if (.not. allocated(error)) then
         if (completed > cfg%steps) error='run.steps is earlier than the checkpoint step.'
@@ -441,22 +441,21 @@ contains
 
     subroutine save_checkpoint(step)
       integer(i64), intent(in) :: step
+      integer :: rows
 
       ! A run resuming from this checkpoint keeps the diagnostics and wheel rows up to its step.
       call diagnostics%flush(error)
       if (allocated(error)) return
       call wheel_file%flush(error)
       if (allocated(error)) return
-      if (levelset) then
+      rows=n
+      if (.not. levelset) rows=size(beads%id)
+      if (wheel) then
         call write_rigid_checkpoint(cfg%checkpoint_file,cfg%signature,step,bodies,momentum,state, &
-          shape_identity,n,contacts,error,patches)
-      else if (wheel) then
-        call write_rigid_checkpoint(cfg%checkpoint_file,cfg%signature,step,bodies,momentum,state, &
-          shape_identity,size(beads%id),contacts,error,wheel=contact_domain%wheel, &
-          wheel_signature=cfg%wheel_signature)
+          shape_identity,rows,contacts,error,patches,contact_domain%wheel,cfg%wheel_signature)
       else
         call write_rigid_checkpoint(cfg%checkpoint_file,cfg%signature,step,bodies,momentum,state, &
-          shape_identity,size(beads%id),contacts,error)
+          shape_identity,rows,contacts,error,patches)
       end if
     end subroutine save_checkpoint
 
@@ -618,7 +617,7 @@ contains
       integer :: i,k,workers
       call update_velocities()
       if (levelset) then
-        call levelset_forces(bodies,lshapes,shape_id,cfg%domain,model,lset,patches,dt,error,history_v,history_w, &
+        call levelset_forces(bodies,lshapes,shape_id,contact_domain,model,lset,patches,dt,error,history_v,history_w, &
           same_geometry)
         if (allocated(error)) return
         do i=1,n

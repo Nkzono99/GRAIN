@@ -2,13 +2,14 @@
 ! Level-set rigid bodies (GRAINLS1): each shape carries a signed distance grid phi
 ! (negative inside) and points on its surface, in the body frame with equivalent-volume
 ! radius 1. Contact candidates are surface nodes of one body that lie inside, or within a
-! search margin of, the other body (or the floor). Candidates are grouped into patches
+! search margin of, the other body, floor or wheel. Candidates are grouped into patches
 ! around their deepest nodes; each patch is refined to the local minimum of
 ! phi_A + phi_B over the plane normal to the contact, which is minus the overlap. The
 ! minimiser is the contact point and grad phi_B - grad phi_A the normal (B to A). Each
-! patch is then one Hertz-Mindlin contact (with one pull-off force under constant
-! adhesion) between two virtual spheres of radius contact_radius_ratio x body radius
-! that touch at the contact point, evaluated by the sphere contact law. A contact first
+! wheel part instead uses a constrained minimum of phi_A on its analytic surface;
+! this also works on non-smooth edges. Each patch is one Hertz-Mindlin contact (with
+! one pull-off force under constant adhesion). Virtual spheres of radius
+! contact_radius_ratio x body radius touch there and use the sphere contact law. A contact first
 ! found deeper than the bodies approached in the step (an asperity finer than the surface
 ! nodes, found late) starts its force at that overlap (offset), so that finding it never
 ! adds elastic energy. The search for a contact point stays where both distance grids hold the
@@ -27,6 +28,8 @@ module grain_levelset
   use grain_parallel, only: worker_count
   use grain_cells, only: cells_t, build_cells, neighbor_cells
   use grain_walls, only: plane_distance
+  use grain_wheel, only: wheel_near, wheel_parts, wheel_part_geometry, wheel_part_offset, &
+    wheel_wall_radius, wheel_surface_velocity, under_grouser
   use grain_contact_types, only: contact_t
   use grain_contact_law, only: contact_model_t, evaluate_contact
   use grain_rigid, only: rotation_matrix
@@ -72,7 +75,7 @@ module grain_levelset
     real(dp) :: list_skin = 0.01_dp
   end type
 
-  ! Nodes of a pair (j = 0: floor) that may become candidates, in the order of a full scan:
+  ! Nodes of a pair (j = 0: floor, j < 0: wheel part) that may become candidates, in the order of a full scan:
   ! node(:n_i) of body i, node(n_i+1:n) of body j, with their sampled distances when listed.
   ! Valid while the relative motion since the listed pose
   ! stays within the skin.
@@ -95,6 +98,7 @@ module grain_levelset
 
   type :: search_row_t
     integer :: n = 0, nlist = 0
+    logical :: inside_wheel = .false.
     type(patch_t), allocatable :: patch(:)
     type(node_list_t), allocatable :: list(:)
     integer(i64) :: late = 0, off_grid = 0, lists_built = 0, lists_kept = 0
@@ -105,7 +109,7 @@ module grain_levelset
     integer :: n = 0
     real(dp) :: max_overlap = 0                   ! largest overlap / smaller body radius
     integer, allocatable :: row(:)                ! CSR by body i
-    type(contact_t), allocatable :: item(:)       ! i < j bodies (j = 0: floor), normal j -> i
+    type(contact_t), allocatable :: item(:)       ! i < j bodies (0: floor, negative: wheel), normal j -> i
     real(dp), allocatable :: point(:,:)           ! contact point minus position of i (world units)
     real(dp), allocatable :: lever_j(:,:)         ! contact point minus (image) position of j
     real(dp), allocatable :: anchor(:,:)          ! contact point in i's frame, in radii of i
@@ -163,11 +167,13 @@ contains
       error = 'Malformed GRAINLS1 shape: '//path
       return
     end if
-    if (any(.not. ieee_is_finite([shape%volume, shape%inertia, shape%bound, shape%origin, shape%pitch])) .or. &
+    if (any(.not. ieee_is_finite([shape%volume, shape%inertia, shape%bound, shape%origin, shape%pitch, &
+        shape%spacing])) .or. &
         any(.not. ieee_is_finite(shape%node)) .or. any(.not. ieee_is_finite(shape%phi))) then
       error = 'Level-set shape values must be finite: '//path
-    else if (shape%volume <= 0 .or. any(shape%inertia <= 0) .or. shape%pitch <= 0 .or. shape%bound <= 0) then
-      error = 'Level-set volume, principal inertia, pitch and bound must be positive: '//path
+    else if (shape%volume <= 0 .or. any(shape%inertia <= 0) .or. shape%pitch <= 0 .or. shape%spacing <= 0 .or. &
+        shape%bound <= 0) then
+      error = 'Level-set volume, principal inertia, pitch, spacing and bound must be positive: '//path
     else if (maxval(shape%inertia) > sum(shape%inertia)-maxval(shape%inertia)) then
       error = 'Principal inertia must satisfy the rigid-body triangle inequality: '//path
     else if (maxval(norm2(shape%node, dim=1)) > shape%bound*(1+1e-9_dp)) then
@@ -278,17 +284,20 @@ contains
 
   ! Cubic B-spline phi and gradient at q; near or beyond the grid boundary (no surface
   ! there) it falls back to the trilinear sample.
-  pure subroutine levelset_smooth(shape, q, phi, grad)
+  pure subroutine levelset_smooth(shape, q, phi, grad, inside)
     type(levelset_shape_t), intent(in) :: shape
     real(dp), intent(in) :: q(3)
     real(dp), intent(out) :: phi, grad(3)
-    real(dp) :: u(3), t(3), w(0:3,3), d(0:3,3), s, sx, sy, sz, c, ww(0:3,0:3), dw(0:3,0:3), wd(0:3,0:3)
+    logical, intent(out), optional :: inside
+    real(dp) :: u(3), t(3), w(0:3,3), d(0:3,3), c, xy(4,0:3,0:3), z(4), field(4)
     integer :: base(3), a, b, e, axis
     u = (q-shape%origin)/shape%pitch
     if (any(u < 1) .or. any(u > real(shape%n-3, dp))) then
+      if (present(inside)) inside = .false.
       call levelset_sample(shape, q, phi, grad)
       return
     end if
+    if (present(inside)) inside = .true.
     base = int(u)
     t = u-base
     do axis = 1, 3
@@ -303,39 +312,30 @@ contains
         d(3,axis) = x**2/2
       end associate
     end do
-    ! Products of the x and y weights, as in the left-to-right product w_x w_y w_z c.
+    ! Four independent lanes (value and three derivatives) use the same
+    ! coefficient. Retain both the x-y-z product order and the stencil order.
     do b = 0, 3
       do a = 0, 3
-        ww(a,b) = w(a,1)*w(b,2)
-        dw(a,b) = d(a,1)*w(b,2)
-        wd(a,b) = w(a,1)*d(b,2)
+        xy(1,a,b) = w(a,1)*w(b,2)
+        xy(2,a,b) = d(a,1)*w(b,2)
+        xy(3,a,b) = w(a,1)*d(b,2)
+        xy(4,a,b) = xy(1,a,b)
       end do
     end do
-    s = 0; sx = 0; sy = 0; sz = 0
+    field = 0
     ! Grid index g (0-based) is array index g+1; the stencil is base-1 .. base+2.
     do e = 0, 3
+      z = [w(e,3), w(e,3), w(e,3), d(e,3)]
       do b = 0, 3
         do a = 0, 3
           c = shape%coef(base(1)+a, base(2)+b, base(3)+e)
-          s = s+ww(a,b)*w(e,3)*c
-          sx = sx+dw(a,b)*w(e,3)*c
-          sy = sy+wd(a,b)*w(e,3)*c
-          sz = sz+ww(a,b)*d(e,3)*c
+          field = field+xy(:,a,b)*z*c
         end do
       end do
     end do
-    phi = s
-    grad = [sx, sy, sz]/shape%pitch
+    phi = field(1)
+    grad = field(2:4)/shape%pitch
   end subroutine
-
-  ! True where levelset_smooth uses the B-spline field (not the trilinear or out-of-grid fallback).
-  pure logical function smooth_region(shape, q) result(inside)
-    type(levelset_shape_t), intent(in) :: shape
-    real(dp), intent(in) :: q(3)
-    real(dp) :: u(3)
-    u = (q-shape%origin)/shape%pitch
-    inside = .not. (any(u < 1) .or. any(u > real(shape%n-3, dp)))
-  end function
 
   subroutine build_clusters(shape)
     type(levelset_shape_t), intent(inout) :: shape
@@ -477,7 +477,7 @@ contains
     type(particles_t), intent(inout) :: bodies
     type(levelset_shape_t), intent(in) :: shapes(:)
     integer, intent(in) :: shape_id(:)
-    type(domain_t), intent(in) :: domain
+    type(domain_t), intent(inout) :: domain
     type(contact_model_t), intent(in) :: model
     type(levelset_settings_t), intent(in) :: settings
     type(patches_t), intent(inout) :: patches
@@ -488,6 +488,7 @@ contains
     type(particles_t) :: virtual
     type(contact_t) :: entry
     real(dp) :: reference, force(3), ci(3), cj(3), hvi(3), hvj(3), hwi(3), hwj(3)
+    real(dp) :: wall_velocity(3), wall_omega(3)
     integer :: n, i, j, k, a, b, workers
 
     n = size(bodies%id)
@@ -509,14 +510,17 @@ contains
 
 100 bodies%force = 0
     bodies%torque = 0
+    domain%wheel%force = 0
+    domain%wheel%torque = 0
+    domain%wheel%contacts = 0
     if (patches%n == 0) return
     reference = model%reference_overlap_ratio*settings%contact_radius_ratio*sum(bodies%radius)/n
     allocate(virtual%radius(2*patches%n), virtual%mass(2*patches%n), virtual%inertia(2*patches%n))
     allocate(virtual%velocity(3,2*patches%n), virtual%omega(3,2*patches%n))
     workers = worker_count(patches%n, 64)
     !$omp parallel do default(none) num_threads(workers) if(workers > 1) schedule(static) &
-    !$omp& shared(patches, virtual, bodies, settings, history_velocity, history_omega, reference, model, dt) &
-    !$omp& private(i, j, a, b, ci, cj, hvi, hvj, hwi, hwj, entry)
+    !$omp& shared(patches, virtual, bodies, domain, settings, history_velocity, history_omega, reference, model, dt) &
+    !$omp& private(i, j, a, b, ci, cj, hvi, hvj, hwi, hwj, entry, wall_velocity, wall_omega)
     do k = 1, patches%n
       i = patches%item(k)%i
       j = patches%item(k)%j
@@ -555,9 +559,22 @@ contains
       end if
       entry = patches%item(k)
       entry%i = a
-      entry%j = merge(b, 0, j > 0)
+      entry%j = merge(b, j, j > 0)
       entry%overlap = max(0.0_dp, patches%item(k)%overlap-patches%offset(k))
-      call evaluate_contact(virtual, model, entry, reference, dt, hvi-hvj, hwi, hwj)
+      if (j < 0) then
+        wall_velocity = wheel_surface_velocity(domain%wheel, patches%lever_j(:,k), .false.)
+        wall_omega = [0.0_dp, domain%wheel%spin, 0.0_dp]
+        hvj = wall_velocity
+        hwj = wall_omega
+        if (present(history_velocity) .and. present(history_omega)) then
+          hvj = wheel_surface_velocity(domain%wheel, patches%lever_j(:,k), .true.)
+          hwj(2) = domain%wheel%spin_mid
+        end if
+        call evaluate_contact(virtual, model, entry, reference, dt, hvi-hvj, hwi, hwj, &
+          wall_velocity, wall_omega, wheel_wall_radius(domain%wheel, j, entry%normal))
+      else
+        call evaluate_contact(virtual, model, entry, reference, dt, hvi-hvj, hwi, hwj)
+      end if
       entry%overlap = patches%item(k)%overlap
       entry%i = i
       entry%j = j
@@ -575,6 +592,10 @@ contains
         if (j > 0) then
           bodies%force(:,j) = bodies%force(:,j)-force
           bodies%torque(:,j) = bodies%torque(:,j)-cross(patches%lever_j(:,k), force)-entry%mr
+        else if (j < 0) then
+          domain%wheel%force = domain%wheel%force-force
+          domain%wheel%torque = domain%wheel%torque-cross(patches%lever_j(:,k), force)-entry%mr
+          domain%wheel%contacts = domain%wheel%contacts+1
         end if
       end associate
     end do
@@ -633,6 +654,10 @@ contains
     call search_rows(bodies, shapes, shape_id, domain, settings, dt, rot, bound, cells, patches, rows)
     !$omp end parallel
 
+    if (any(rows%inside_wheel)) then
+      error = 'Particle center is inside the wheel; check positions or reduce dt.'
+      return
+    end if
     ! Only now is it safe to overwrite the previous geometry and histories.
     if (allocated(patches%row)) then
       if (size(patches%row) /= n+1) deallocate(patches%row)
@@ -692,7 +717,7 @@ contains
     real(dp), allocatable :: cand(:,:), depth(:), found(:,:), found_depth(:), found_normal(:,:)
     integer, allocatable :: bucket_head(:), bucket_next(:), partner(:), grown(:), label(:)
     integer :: nbucket, offsets(3,27), ox, oy, oz, ncand
-    real(dp) :: s(3), cutoff
+    real(dp) :: s(3), cutoff, wheel_rot(3,3), cosine, sine
     integer :: i, j, k, shift(3), nold, neighbors(27), count_cells, cell_id, count_pairs, slot
     integer(i64) :: key(3)
     logical :: lists
@@ -706,6 +731,13 @@ contains
         end do
       end do
     end do
+    if (domain%wheel%enabled) then
+      cosine = cos(domain%wheel%angle)
+      sine = sin(domain%wheel%angle)
+      wheel_rot(:,1) = [cosine, 0.0_dp, -sine]
+      wheel_rot(:,2) = [0.0_dp, 1.0_dp, 0.0_dp]
+      wheel_rot(:,3) = [sine, 0.0_dp, cosine]
+    end if
     lists = settings%list_skin > 0
     allocate(cand(3,128), depth(128), partner(32), found(3,144), found_depth(144), label(144))
     allocate(found_normal(3,144))
@@ -726,6 +758,8 @@ contains
         if (plane_distance(domain%floor, bodies%position(:,i)) <= bound(i)+settings%search_margin*bodies%radius(i)) &
           call find_patches(i, 0, [0.0_dp, 0.0_dp, 0.0_dp], [0, 0, 0], [0_i64, 0_i64, 0_i64])
       end if
+      row%inside_wheel = .false.
+      if (domain%wheel%enabled) call find_wheel(i)
       if (.not. allocated(cells%head)) then
         do j = i+1, size(rows)
           call minimum_image(bodies, domain, i, j, s, shift, key)
@@ -770,7 +804,29 @@ contains
     end do
     !$omp end do
   contains
-    ! Candidates of body i against body j (image at separation s) or the floor (j = 0).
+    subroutine find_wheel(i)
+      integer, intent(in) :: i
+      integer :: part, image(3)
+      real(dp) :: reach, distance, normal(3), centre(3)
+      logical :: active
+      reach = bound(i)+settings%search_margin*bodies%radius(i)
+      if (.not. wheel_near(domain%wheel, domain%lengths, domain%periodic, bodies%position(:,i), reach)) return
+      do part = 1, wheel_parts(domain%wheel)
+        call wheel_part_geometry(domain%wheel, domain%lengths, domain%periodic, part, bodies%position(:,i), &
+          distance, normal, image, active)
+        if (distance <= 0) then
+          row%inside_wheel = .true.
+          return
+        end if
+        ! The closest point to the centre may be hidden even when a local
+        ! minimum under an asperity is exposed. Test visibility after refinement.
+        if (distance >= reach) cycle
+        centre = domain%wheel%center-bodies%position(:,i)+real(image,dp)*domain%lengths
+        call find_patches(i, -part, centre, image, [0_i64, 0_i64, 0_i64])
+      end do
+    end subroutine
+
+    ! Candidates against body j (image at separation s), floor (0) or wheel (<0).
     subroutine find_patches(i, j, s, shift, key)
       integer, intent(in) :: i, j, shift(3)
       real(dp), intent(in) :: s(3)
@@ -914,7 +970,9 @@ contains
         if (norm2(normal) <= epsilon(1.0_dp)) normal = domain%floor%normal
         normal = normal/norm2(normal)
         overlap = max(found_depth(m), tiny(1.0_dp))
-        ! A wall contact acts on the wall plane, as for spheres (arm = virtual radius - overlap).
+        if (j < 0) call wheel_depth(i, point, normal, overlap)
+        ! Floor refinement gives the middle of the overlap. Wheel refinement
+        ! already returns the point on the wall, including on sharp edges.
         if (j == 0) point = point+0.5_dp*overlap*normal
         xa = matmul(transpose(rot(:,:,i)), point)/bodies%radius(i)
         ! Spring history follows a contact only while its point moves little on body i: when the
@@ -1037,6 +1095,8 @@ contains
         m = matmul(transpose(rot(:,:,q)), rot(:,:,p))*(rp/rq)
         t = matmul(transpose(rot(:,:,q)), op-oq)/rq
         slack = eps+2*rq*shapes(shape_id(q))%pitch
+      else if (q < 0) then
+        t = -oq
       end if
     end subroutine
 
@@ -1054,7 +1114,7 @@ contains
           x = op+bodies%radius(p)*matmul(rot(:,:,p), sp%node(:,node))
         else
           x = op+bodies%radius(p)*matmul(rot(:,:,p), sp%node(:,node))
-          value = floor_phi(p, x)
+          value = wall_phi(p, q, x, t)
         end if
       end associate
     end subroutine
@@ -1065,7 +1125,7 @@ contains
       integer, intent(in) :: i, j
       real(dp), intent(in) :: eps, skin
       usable = .true.
-      if (j == 0) return
+      if (j <= 0) return
       usable = bodies%radius(j)*shapes(shape_id(j))%edge >= list_limit(j, eps, skin) .and. &
         bodies%radius(i)*shapes(shape_id(i))%edge >= list_limit(i, eps, skin)
     end function
@@ -1153,6 +1213,16 @@ contains
         moved_j = turn*bodies%radius(j)*shapes(shape_id(j))%bound &
           +norm2(matmul(transpose(rot(:,:,i)), s)-list%shift_j)
         if (moved_j > skin) return
+      else if (j < 0) then
+        ! Rotation about y leaves the rim's distance unchanged. Plates turn
+        ! with the wheel, so compare poses in the co-rotating frame.
+        if (j == -1) then
+          moved_i = norm2(rot(:,:,i)-list%relative)*bound(i)+norm2(s-list%shift_i)
+        else
+          moved_i = norm2(matmul(transpose(wheel_rot), rot(:,:,i))-list%relative)*bound(i) &
+            +norm2(matmul(transpose(wheel_rot), s)-list%shift_i)
+        end if
+        if (moved_i > skin) return
       else
         moved_i = abs(plane_distance(domain%floor, bodies%position(:,i))-list%height) &
           +norm2(matmul(transpose(rot(:,:,i)), domain%floor%normal) &
@@ -1179,6 +1249,12 @@ contains
         list%relative = matmul(transpose(rot(:,:,j)), rot(:,:,i))
         list%shift_i = matmul(transpose(rot(:,:,j)), s)
         list%shift_j = matmul(transpose(rot(:,:,i)), s)
+      else if (j == -1) then
+        list%relative = rot(:,:,i)
+        list%shift_i = s
+      else if (j < 0) then
+        list%relative = matmul(transpose(wheel_rot), rot(:,:,i))
+        list%shift_i = matmul(transpose(wheel_rot), s)
       else
         list%shift_i = matmul(transpose(rot(:,:,i)), domain%floor%normal)
         list%height = plane_distance(domain%floor, bodies%position(:,i))
@@ -1237,7 +1313,7 @@ contains
         call levelset_sample(shapes(shape_id(q)), matmul(m, centre)+t, phi)
         beyond = rq*phi-lq*bodies%radius(p)*radius >= limit
       else
-        beyond = floor_phi(p, op+bodies%radius(p)*matmul(rot(:,:,p), centre))-bodies%radius(p)*radius >= limit
+        beyond = wall_phi(p, q, op+bodies%radius(p)*matmul(rot(:,:,p), centre), t)-bodies%radius(p)*radius >= limit
       end if
     end function
 
@@ -1255,7 +1331,21 @@ contains
         call levelset_sample(shapes(shape_id(q)), matmul(m, centre)+t, phi)
         far = bodies%radius(q)*phi > rp*radius+slack
       else
-        far = floor_phi(p, world) > rp*radius+eps
+        far = wall_phi(p, q, world, t) > rp*radius+eps
+      end if
+    end function
+
+    ! Analytic walls are 1-Lipschitz. An inactive face participates in
+    ! screening too, so its activation never invalidates a list.
+    real(dp) function wall_phi(p, q, x, t)
+      integer, intent(in) :: p, q
+      real(dp), intent(in) :: x(3), t(3)
+      real(dp) :: normal(3)
+      logical :: active
+      if (q == 0) then
+        wall_phi = floor_phi(p, x)
+      else
+        call wheel_part_offset(domain%wheel, -q, x+t, wall_phi, normal, active)
       end if
     end function
 
@@ -1309,28 +1399,122 @@ contains
     end function
 
     ! phi and world gradient of body i and of the other surface at x (relative to i).
-    ! inside: x lies where both grids hold the B-spline field (see smooth_region).
+    ! inside: x lies where both grids hold the B-spline field.
     subroutine evaluate_pair(i, j, s, x, pa, ga, pb, gb, inside)
       integer, intent(in) :: i, j
       real(dp), intent(in) :: s(3), x(3)
       real(dp), intent(out) :: pa, ga(3), pb, gb(3)
       logical, intent(out) :: inside
       real(dp) :: g(3), q(3)
+      logical :: other_inside
       q = matmul(transpose(rot(:,:,i)), x)/bodies%radius(i)
-      inside = smooth_region(shapes(shape_id(i)), q)
-      call levelset_smooth(shapes(shape_id(i)), q, pa, g)
+      call levelset_smooth(shapes(shape_id(i)), q, pa, g, inside)
       pa = bodies%radius(i)*pa
       ga = matmul(rot(:,:,i), g)
       if (j > 0) then
         q = matmul(transpose(rot(:,:,j)), x-s)/bodies%radius(j)
-        inside = inside .and. smooth_region(shapes(shape_id(j)), q)
-        call levelset_smooth(shapes(shape_id(j)), q, pb, g)
+        call levelset_smooth(shapes(shape_id(j)), q, pb, g, other_inside)
+        inside = inside .and. other_inside
         pb = bodies%radius(j)*pb
         gb = matmul(rot(:,:,j), g)
       else
         pb = floor_phi(i, x)
         gb = domain%floor%normal
       end if
+    end subroutine
+
+    ! Minimise grain phi on one convex wheel part. A projected gradient
+    ! step finds the closest point of the cylinder or box to x-alpha*grad.
+    ! At a sharp edge the projection supplies a normal in the normal cone,
+    ! where differentiating the wall distance at x itself would be ambiguous.
+    subroutine refine_wheel(i, part, s, x, phi, grad, normal, ok)
+      integer, intent(in) :: i, part
+      real(dp), intent(in) :: s(3)
+      real(dp), intent(inout) :: x(3)
+      real(dp), intent(out) :: phi, grad(3), normal(3)
+      logical, intent(out) :: ok
+      real(dp) :: r, alpha, distance, q(3), g(3), trial(3), nt(3), pt, gt(3), dx(3), curvature
+      integer :: iteration, back
+      logical :: active, exposed, accepted, inside
+      r = bodies%radius(i)
+      call wheel_part_offset(domain%wheel, part, x-s, distance, normal, active)
+      x = x-distance*normal
+      q = matmul(transpose(rot(:,:,i)), x)/r
+      call levelset_smooth(shapes(shape_id(i)), q, phi, g, ok)
+      if (.not. ok) return
+      phi = r*phi
+      grad = matmul(rot(:,:,i), g)
+      alpha = r
+      iterations: do iteration = 1, 30
+        accepted = .false.
+        do back = 1, 12
+          trial = x-alpha*grad
+          call wheel_part_offset(domain%wheel, part, trial-s, distance, nt, exposed)
+          if (distance <= 0) exit
+          trial = trial-distance*nt
+          dx = trial-x
+          if (norm2(dx) < 1e-8_dp*alpha) then
+            normal = nt
+            active = exposed
+            exit iterations
+          end if
+          q = matmul(transpose(rot(:,:,i)), trial)/r
+          call levelset_smooth(shapes(shape_id(i)), q, pt, g, inside)
+          if (inside) then
+            pt = r*pt
+            if (pt < phi+1e-4_dp*dot_product(grad, dx)) then
+              gt = matmul(rot(:,:,i), g)
+              curvature = dot_product(dx, gt-grad)
+              if (curvature > 0) alpha = min(2*r, max(1e-4_dp*r, dot_product(dx, dx)/curvature))
+              x = trial
+              phi = pt
+              grad = gt
+              normal = nt
+              active = exposed
+              accepted = .true.
+              exit
+            end if
+          end if
+          alpha = 0.5_dp*alpha
+        end do
+        if (.not. accepted) exit
+      end do iterations
+      ! Only the exposed, opposing surface can support a reaction.
+      if (part == 1 .and. normal(2) == 0) then
+        if (under_grouser(domain%wheel, x-s)) active = .false.
+      end if
+      if (.not. active .or. dot_product(grad, normal) >= 0) phi = 0
+    end subroutine
+
+    ! A spline interpolating a distance field need not have unit gradient.
+    ! Measure the actual distance to its zero surface along the wall normal.
+    ! Newton steps must stay local to the initial depth and within the spline.
+    ! Retain the signed-distance estimate if no local outward root is resolved.
+    subroutine wheel_depth(i, point, normal, overlap)
+      integer, intent(in) :: i
+      real(dp), intent(in) :: point(3), normal(3)
+      real(dp), intent(inout) :: overlap
+      real(dp) :: q(3), direction(3), r, depth, phi, g(3), slope
+      integer :: iteration
+      logical :: inside
+      r = bodies%radius(i)
+      direction = -matmul(transpose(rot(:,:,i)), normal)
+      depth = overlap/r
+      associate (shape => shapes(shape_id(i)))
+        do iteration = 1, 4
+          q = matmul(transpose(rot(:,:,i)), point)/r+depth*direction
+          call levelset_smooth(shape, q, phi, g, inside)
+          if (.not. inside) return
+          if (abs(phi) <= 1e-10_dp) then
+            overlap = r*depth
+            return
+          end if
+          slope = dot_product(g, direction)
+          if (slope <= epsilon(1.0_dp)) return
+          depth = depth-phi/slope
+          if (depth <= 0 .or. abs(depth-overlap/r) > shape%pitch) return
+        end do
+      end associate
     end subroutine
 
     ! Local minimum of phi_i + phi_other in the plane normal to the contact, kept at the
@@ -1346,6 +1530,11 @@ contains
       real(dp) :: x_prev(3), t_prev(3), sv(3), yv(3)
       integer :: iteration, back
       logical :: accepted, inside
+      if (j < 0) then
+        pb = 0
+        call refine_wheel(i, -j, s, x, pa, ga, gb, ok)
+        return
+      end if
       ! First step: Newton for two touching spheres of radius scale (tangential curvature of
       ! phi_i + phi_j about 2/scale); later steps: Barzilai-Borwein, with Armijo backtracking.
       scale = bodies%radius(i)
@@ -1441,11 +1630,12 @@ contains
         entry%previous_arm_i = old%item(best)%arm_i
         entry%previous_arm_j = old%item(best)%arm_j
         offset = min(old%offset(best), overlap)
-      else if (allocated(old%row)) then
+      else if (allocated(old%row) .and. (j >= 0 .or. dt > 0)) then
         ! A new contact deeper than twice the normal approach in one step was missed before:
         ! its force starts from that overlap. (Contacts of the first call, as given, have none.)
         approach = bodies%velocity(:,i)+cross(bodies%omega(:,i), point)
         if (j > 0) approach = approach-bodies%velocity(:,j)-cross(bodies%omega(:,j), lever_j)
+        if (j < 0) approach = approach-wheel_surface_velocity(domain%wheel, lever_j, .false.)
         offset = max(0.0_dp, overlap-2*abs(dot_product(approach, normal))*dt)
         if (offset > 0) then
           row%late = row%late+1

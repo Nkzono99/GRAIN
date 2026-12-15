@@ -325,7 +325,7 @@ contains
     call finish_checkpoint(unit,path,stat,message,error)
   end subroutine write_rigid_checkpoint
 
-  ! wheel, wheel_signature and wheel_found as for read_checkpoint (bead contacts j < 0).
+  ! wheel, wheel_signature and wheel_found as for read_checkpoint (beads or patches with j < 0).
   subroutine read_rigid_checkpoint(path,signature,members,step,p,momentum,state,shapes,c,error,patches, &
       wheel,wheel_signature,wheel_found)
     character(len=*), intent(in) :: path,signature
@@ -393,8 +393,11 @@ contains
       if (stat /= 0) exit
       if (any(.not. ieee_is_finite(momentum))) exit
 
+      ! Wheel parts are partners j < 0, checked against the block read next.
+      lowest = 0
+      if (present(wheel)) lowest = -wheel_parts(wheel)
       if (present(patches)) then
-        call read_rigid_contacts(unit,int(rows),bytes,patches%n,patches%row,patches%item,stat)
+        call read_rigid_contacts(unit,int(rows),bytes,patches%n,patches%row,patches%item,stat,lowest)
         if (stat /= 0) exit
         read(unit,iostat=stat) patches%max_overlap,patches%late,patches%off_grid,patches%max_offset
         if (stat /= 0) exit
@@ -405,16 +408,17 @@ contains
         if (any(.not. ieee_is_finite(patches%point)) .or. any(.not. ieee_is_finite(patches%lever_j)) .or. &
             any(.not. ieee_is_finite(patches%anchor)) .or. any(.not. ieee_is_finite(patches%offset))) exit
       else
-        ! Wheel parts are partners j < 0, checked against the block read next.
-        lowest = 0
-        if (present(wheel)) lowest = -wheel_parts(wheel)
         call read_rigid_contacts(unit,int(rows),bytes,c%n,c%row,c%item,stat,lowest)
         if (stat /= 0) exit
       end if
       call read_wheel_block(unit,bytes,wheel,wheel_signature,found,stat,error)
       if (stat /= 0) exit
-      if (.not. found .and. .not. present(patches)) then
-        if (c%n > 0) then
+      if (.not. found) then
+        if (present(patches)) then
+          if (patches%n > 0) then
+            if (any(patches%item(:patches%n)%j < 0)) exit
+          end if
+        else if (c%n > 0) then
           if (any(c%item(:c%n)%j < 0)) exit
         end if
       end if

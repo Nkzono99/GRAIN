@@ -57,10 +57,11 @@ class LevelSet(unittest.TestCase):
         cls.temporary.cleanup()
 
     def run_case(self, name, shapes, *, positions, velocities, omega, orientations=None, ids=None, steps, dt,
-                 gravity="[0.0,0.0,-1.62]", domain="", material="", extra="", success=True, threads=None):
+                 gravity="[0.0,0.0,-1.62]", domain="", material="", extra="", success=True, threads=None, wheel_interval=2):
         directory = self.root / name
         directory.mkdir()
         files = ",".join(f'"../{s}"' for s in shapes)
+        wheel_output = f'wheel_file="wheel.csv"\nwheel_interval={wheel_interval}' if "[wheel]" in extra else ""
         config = f'''[run]
 dt={dt}
 steps={steps}
@@ -80,6 +81,7 @@ particles_file="particles.csv"
 summary_file="summary.json"
 contacts_file="contacts.csv"
 diagnostics_file="diagnostics.csv"
+{wheel_output}
 {material}
 {extra}
 '''
@@ -305,6 +307,176 @@ diagnostics_file="diagnostics.csv"
             self.assertEqual((self.root / "restart-full" / artifact).read_bytes(),
                              (self.root / "restart-continued" / artifact).read_bytes(), artifact)
 
+    # --- moving analytic walls against interpolated grain surfaces ---
+    @staticmethod
+    def table(path):
+        with path.open() as stream:
+            return [{k: float(v) for k, v in row.items()} for row in csv.DictReader(stream)]
+
+    def wheel_case(self, name, position, *, shape="sphere.levelset", center=(20.0, 6.0, 10.0), wheel="",
+                   steps=50, width=4.0, speed=0.2, spin=0.35, extra="", length=40.0, e=0.5, mu=0.5, **kwargs):
+        drive = ""
+        if wheel is not None:
+            drive = (f'[wheel]\nradius=4.0\nwidth={width}\ncenter={list(center)}\nspeed={speed}\n'
+                     f'angular_velocity={spin}\n{wheel}\n')
+        return self.run_case(name, [shape], positions=[position], velocities="[[0.0,0.0,0.0]]",
+                             omega="[[0.0,0.0,0.0]]", steps=steps, dt=1e-5, gravity="[0.0,0.0,0.0]",
+                             domain=f"lengths=[{length},12.0,0.0]\nperiodic_axes=['x','y']",
+                             material=MATERIAL.format(young=1e5, e=e, mu=mu),
+                             extra=drive + extra, **kwargs)
+
+    PLATES = "grousers=4\ngrouser_height=1.0\ngrouser_thickness=0.8\n"
+
+    def test_wheel_rim_sides_edges_and_plates(self):
+        # Each centre is 0.995 from the closest part. Use the one-bead
+        # analytic solution as an independent check of projection and motion.
+        corner_z = 10 - math.sqrt(4.995**2 - 1.395**2)
+        for name, pos, width, wheel, parts in [
+                ("rim", [20.0, 6.0, 5.005], 0.0, "", [-1]),
+                ("side", [21.0, 8.995, 10.0], 4.0, "", [-1]),
+                ("edge", [20.0, 8.597, 5.204], 4.0, "", [-1]),
+                ("tip", [20.0, 6.0, 4.005], 4.0, self.PLATES, [-2]),
+                ("tip-edge", [20.0, 8.597, 4.204], 4.0, self.PLATES, [-2]),
+                ("corner", [21.395, 6.0, corner_z], 4.0, self.PLATES, [-1, -2])]:
+            with self.subTest(name=name):
+                a = self.wheel_case(name + "-bead", pos, width=width, wheel=wheel, shape="sphere.clump")
+                b = self.wheel_case(name + "-ls", pos, width=width, wheel=wheel)
+                self.assertStatesClose(a, b, rel=2e-6)
+                contacts = self.table(self.root / (name + "-ls") / "contacts.csv")
+                self.assertEqual([r["j"] for r in contacts], parts)
+                for pa, pb in zip(self.table(self.root / (name + "-bead") / "wheel.csv"),
+                                  self.table(self.root / (name + "-ls") / "wheel.csv")):
+                    self.assertEqual(pa["contacts"], len(parts))
+                    self.assertEqual(pb["contacts"], len(parts))
+                    for key in ("fx_n", "fy_n", "fz_n", "torque_x_n_m", "torque_y_n_m", "torque_z_n_m"):
+                        self.assertAlmostEqual(pa[key], pb[key], delta=2e-3, msg=f"{name} {key}")
+                self.assertNoLateContacts(name + "-ls")
+
+    def plate_center(self):
+        # Place the downward-facing plate over the top of a measured grain.
+        nodes = self.body_frame("compact-01")["nodes"]
+        x, y, z = (float(v) for v in nodes[nodes[:, 2].argmax()])
+        return [20 + x, 6 + y, 3 + z + 5 - 0.01]
+
+    def test_wheel_impulse_balance(self):
+        # Without damping or friction the two kicks use the endpoint forces
+        # in wheel.csv. Compare their impulses with the grain's momenta.
+        center = self.plate_center()
+        state = self.wheel_case("impulse", [20.0, 6.0, 3.0], center=center, shape="compact-01.levelset",
+                                wheel=self.PLATES, speed=0.0, spin=0.0, e=1.0, mu=0.0, steps=10, wheel_interval=1)
+        linear, angular, _ = self.momenta(state, ["compact-01"])
+        rows = self.table(self.root / "impulse/wheel.csv")
+        self.assertEqual(len(rows), 11)
+        self.assertGreater(np.linalg.norm(linear), 1e-6)
+        for row in rows:
+            dt = 0.5e-5 if row["step"] in (0, 10) else 1e-5
+            f = np.array([row[f"f{axis}_n"] for axis in "xyz"])
+            torque = np.array([row[f"torque_{axis}_n_m"] for axis in "xyz"])
+            linear += dt * f
+            angular += dt * (torque + np.cross(center, f))
+        np.testing.assert_allclose(linear, 0, atol=1e-12)
+        np.testing.assert_allclose(angular, 0, atol=1e-12)
+
+    def test_wheel_irregular_body_reaction_and_list(self):
+        center = self.plate_center()
+        extra = '[adhesion]\nmodel="constant"\npull_off_force=1.0\n'
+        for skin in (0, 0.01):
+            name = f"plate-{skin}"
+            self.wheel_case(name, [20.0, 6.0, 3.0], center=center, shape="compact-01.levelset",
+                            wheel=self.PLATES + "adhesion=true", steps=800,
+                            extra=extra + f"[levelset]\nlist_skin={skin}\n")
+        for artifact in ("particles.csv", "contacts.csv", "wheel.csv", "summary.json", "diagnostics.csv"):
+            self.assertEqual((self.root / "plate-0" / artifact).read_bytes(),
+                             (self.root / "plate-0.01" / artifact).read_bytes(), artifact)
+        used = re.search(r"node lists: built (\d+), kept (\d+)", (self.root / "plate-0.01/stdout.txt").read_text())
+        self.assertIsNotNone(used)
+        self.assertGreater(int(used.group(1)), 1)
+        self.assertGreater(int(used.group(2)), int(used.group(1)))
+        last = self.table(self.root / "plate-0.01/wheel.csv")[-1]
+        contacts = self.table(self.root / "plate-0.01/contacts.csv")
+        self.assertGreater(last["fz_n"], 1.0)
+        self.assertEqual(last["contacts"], len(contacts))
+        self.assertTrue(all(p["j"] == -2 for p in contacts))
+        reaction, moment = np.zeros(3), np.zeros(3)
+        for p in contacts:
+            lever = np.array([p[f"{a}_m"] - last[f"{a}_m"] for a in "xyz"])
+            force = np.array([p["fn_n"] * p[f"n{a}"] + p[f"ft{a}_n"] for a in "xyz"])
+            reaction -= force
+            moment -= np.cross(lever, force)
+        np.testing.assert_allclose(reaction, [last[f"f{a}_n"] for a in "xyz"], atol=1e-11)
+        np.testing.assert_allclose(moment, [last[f"torque_{a}_n_m"] for a in "xyz"], atol=1e-11)
+
+    def test_wheel_load_crossing_and_restart(self):
+        pos = [0.001, 6.0, 5.005]
+        load = 'vertical="load"\nload=25.0\nmass=10.0'
+        params = dict(center=[39.999, 6.0, 10.0], speed=0.8, wheel=load)
+        checkpoint = '[checkpoint]\nfile="state.bin"\n'
+        restart = checkpoint + 'restart="../drive-part/state.bin"\n'
+        full = self.wheel_case("drive", pos, steps=304, extra=checkpoint, **params)
+        bead = self.wheel_case("drive-bead", pos, shape="sphere.clump", steps=304, **params)
+        self.assertStatesClose(full, bead, rel=1e-5)
+        self.wheel_case("drive-part", pos, steps=73, extra=checkpoint, **params)
+        self.wheel_case("drive-resume", pos, steps=304, extra=restart, **params)
+        for artifact in ("particles.csv", "contacts.csv", "summary.json", "state.bin"):
+            self.assertEqual((self.root / "drive" / artifact).read_bytes(),
+                             (self.root / "drive-resume" / artifact).read_bytes(), artifact)
+        series = self.table(self.root / "drive/wheel.csv")
+        self.assertEqual(series, self.table(self.root / "drive-part/wheel.csv") +
+                         self.table(self.root / "drive-resume/wheel.csv"))
+        self.assertLess(series[-1]["x_m"], 0.01)
+        center_z = params["center"][2]
+        self.assertNotEqual(series[-1]["z_m"], center_z)
+        self.assertEqual(series[0]["z_m"], center_z)
+        self.assertTrue(all(row["contacts"] == 1 for row in series))
+        self.assertNoLateContacts("drive")
+        out = self.wheel_case("drive-missing", pos, steps=304, wheel=None, extra=restart, success=False)
+        self.assertIn("checkpoint", out)
+        out = self.wheel_case("drive-changed", pos, steps=304, spin=0.5, extra=restart, success=False, **params)
+        self.assertIn("[wheel] settings differ", out)
+
+    def test_wheel_on_periodic_sheet(self):
+        # Force rows here include a floor, two seams of body contacts and
+        # three moving plate contacts. Split during a wheel output window
+        # and resume on a different number of threads.
+        pitch = 1.998
+        lx, ly = 9 * pitch, 8 * pitch
+        positions = [[pitch * (i % 9), pitch * (i // 9), 0.999] for i in range(72)]
+        case = dict(positions=positions, velocities=[[0.03, -0.01, 0.0]] * 72, omega=[[0.0, 0.1, 0.03]] * 72,
+                    dt=1e-5, domain=f"lengths=[{lx},{ly},0.0]\nperiodic_axes=['x','y']\nfloor_offset=0.0",
+                    material=MATERIAL.format(young=1e5, e=0.5, mu=0.5), wheel_interval=5)
+        extra = (f'[wheel]\nradius=4.0\nwidth=4.0\ncenter=[{lx-0.0001},0.0,6.994]\n'
+                 f'speed=0.8\nangular_velocity=0.35\n{self.PLATES}[checkpoint]\nfile="state.bin"\n')
+        for name, steps, threads, restart in (("parallel", 40, 4, ""), ("prefix", 17, 1, ""),
+                                             ("suffix", 40, 3, 'restart="../prefix/state.bin"')):
+            self.run_case(name, ["sphere.levelset"], steps=steps, threads=threads, extra=extra + restart, **case)
+        for filename in ("particles.csv", "contacts.csv", "summary.json", "state.bin"):
+            self.assertEqual((self.root / "parallel" / filename).read_bytes(),
+                             (self.root / "suffix" / filename).read_bytes(), filename)
+        rows = self.table(self.root / "parallel/wheel.csv")
+        self.assertEqual(rows, self.table(self.root / "prefix/wheel.csv") + self.table(self.root / "suffix/wheel.csv"))
+        self.assertEqual(len(rows), 9)
+        self.assertTrue(all(r["contacts"] == 3 for r in rows))
+        self.assertLess(rows[-1]["x_m"], 0.001)
+        self.assertNoLateContacts("parallel")
+
+    def test_wheel_placement_and_adhesion_switch(self):
+        pos = [20.0, 6.0, 5.005]
+        checkpoint = '[checkpoint]\nfile="state.bin"\n'
+        self.wheel_case("bare", pos, wheel=None, steps=5, extra=checkpoint)
+        adhesion = '[adhesion]\nmodel="constant"\npull_off_force=2.0\n'
+        self.wheel_case("placed", pos, steps=10, extra='[checkpoint]\nrestart="../bare/state.bin"')
+        self.wheel_case("sticky", pos, steps=5, wheel="adhesion=true", extra=adhesion)
+        self.wheel_case("dry", pos, steps=5, wheel="adhesion=false", extra=adhesion)
+        start = [self.table(self.root / name / "wheel.csv")[0] for name in ("placed", "sticky", "dry")]
+        self.assertEqual(start[0]["step"], 5)
+        self.assertGreater(start[0]["fz_n"], 2.0)
+        self.assertEqual(start[0]["fz_n"], start[2]["fz_n"])
+        self.assertAlmostEqual(start[2]["fz_n"] - start[1]["fz_n"], 2.0, delta=1e-9)
+        out = self.wheel_case("wheel-centre", [20.0, 6.0, 10.0], success=False)
+        self.assertIn("inside the wheel", out)
+        out = self.wheel_case("wheel-size", pos, length=12.1, shape="elongated-04.levelset", success=False)
+        self.assertIn("bounding radii", out)
+
     # --- rejected settings ---
     def test_rejections(self):
         pair = dict(positions="[[0.0,0.0,3.0],[3.0,0.0,3.0]]", velocities="[[0.0,0.0,0.0],[0.0,0.0,0.0]]",
@@ -326,6 +498,11 @@ diagnostics_file="diagnostics.csv"
         out = self.run_case("ls-skin", ["sphere.levelset"], success=False, extra="[levelset]\nlist_skin=-0.01",
                             **one)
         self.assertIn("zero or positive", out)
+        shape = levelset.read(self.root / "sphere.levelset")
+        shape["spacing"] = 0
+        levelset.write(self.root / "spacing.levelset", shape)
+        out = self.run_case("spacing", ["spacing.levelset"], success=False, **one)
+        self.assertIn("spacing", out)
         data = (self.root / "sphere.levelset").read_bytes()
         (self.root / "short.levelset").write_bytes(data[:len(data) // 2])
         out = self.run_case("short", ["short.levelset"], success=False, **one)

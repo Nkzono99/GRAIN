@@ -2,7 +2,8 @@
 
 静止した粒子の層の上で剛体の車輪を転がし、轍、後ろへ飛ぶ粒子、沈下、牽引力、駆動トルクを調べるための機能です。
 車輪は床と同じく質量無限大の壁として粒子に働き、前進速度と回転は入力で決めます。高さは固定するか、荷重で動かします。
-真球と球集合の剛体（clump。Apollo 11 の実測形状など）の明示配置に対応します。キーの一覧は [入力パラメータ一覧](../reference/input.md#wheel)、
+真球、球集合の剛体（clump）、実測表面の距離場を使う剛体（level-set）の明示配置に対応します。
+キーの一覧は [入力パラメータ一覧](../reference/input.md#wheel)、
 接触の形と速度の式は [物理モデル](../reference/models.md#車輪) にあります。
 
 ## 例題
@@ -29,7 +30,7 @@ grain work/wheel/grain.toml        # 20000 step（0.02 s）
 車輪の計算は `[deposition]` と組み合わせられないので、層は別の計算で作って読み込みます。
 
 **明示配置で読み込む。** 堆積の計算（[堆積配置を作る](packing.md)、[非球形剛体](rigid-clumps.md)）の
-`particles.csv` を、車輪の入力の `[particles]` の配列に書き写します。球集合の剛体では、`particles.csv` の
+`particles.csv` を、車輪の入力の `[particles]` の配列に書き写します。球集合と level-set の剛体では、`particles.csv` の
 位置は重心、`r` は体積等価半径（形状の倍率）で、形状の番号は隣の `particles.csv.shapes.csv` にあります。
 
 ```python
@@ -49,19 +50,19 @@ lines = [
     "orientations = " + rows(bed.orientation),
     "radii = [" + ", ".join(repr(float(r)) for r in bed.radius) + "]",
 ]
-shapes = Path("work/bed/particles.csv.shapes.csv")      # 球集合の剛体のときだけある
+shapes = Path("work/bed/particles.csv.shapes.csv")      # 剛体の形状番号
 if shapes.exists():
     with shapes.open() as stream:
         lines.append("shape_ids = [" + ", ".join(row["shape_id"] for row in csv.DictReader(stream)) + "]")
 Path("work/wheel/particles.toml").write_text("\n".join(lines) + "\n")   # [particles] に貼る
 ```
 
-`[particles]` の `radius`、`density`、球集合の `shape_file` または `shape_files`（同じ順）は堆積の入力から写し、
+`[particles]` の `radius`、`density`、剛体の `shape_file` または `shape_files`（同じ順）は堆積の入力から写し、
 `count` と `[deposition]` は除きます。`repr` で書くので位置と姿勢はそのまま戻ります。
 接点の履歴（接線ばね・転がり）は引き継がれないので、層は少し動いて落ち着き直します。
 `start_time` を長めにとり、車輪を動かす前に落ち着かせてください。`dt`、材料、接触モデルは堆積の計算と揃えます。
 
-**checkpoint で読み込む。** 車輪のない計算の checkpoint（真球の `PEM3DCK0004`、球集合の `GRAINRCK0001`）に
+**checkpoint で読み込む。** 車輪のない計算の checkpoint（真球の `PEM3DCK0004`、球集合と level-set の `GRAINRCK0001`）に
 `[wheel]` を加えて再開すると、その step に車輪を置き、
 接点の履歴を保ったまま続けます。物理設定は `[wheel]` 以外すべて同じにする必要があるので、
 層の計算は明示配置（`[deposition]` なし）で落ち着かせたものに限ります。元の入力をコピーし、`[wheel]`、出力、
@@ -154,9 +155,30 @@ sinkage = surface_z - wheel["rim_bottom_z_m"]
   （[記録](../records/2026-12-11-wheel-clumps.md)）。真球の層と比べるときは、層の厚さか質量のどちらを揃えるかを決めてください。
 - 周期軸の長さは、最大の代理球の半径を最大半径として上と同じ条件を満たす必要があります。
 - 車輪の接点は `contacts.csv` に代理球番号 `i` と `j < 0` で書きます。
-- level-set 剛体（`GRAINLS1`）とは組み合わせられません。level-set の接点は、静止した床に対して表面点の一覧を作り置く方法で
-  探すため、動く車輪には別の探索と壁の速度の扱いが必要になるためです。
 - 球集合は 1 ランクで計算します（MPI のランク分割は真球だけです）。OpenMP のスレッドは使えます。
+
+## 実測表面の距離場を使う層
+
+[実測形状の level-set 剛体](levelset-bodies.md) には、CT メッシュを変換した `GRAINLS1` を使います。
+[小さな例題](../../examples/wheel-levelset.toml) は Apollo 11 の compact-01 を 24 個並べ、
+有限幅の車輪を降ろして 11.3 ms から駆動します。着地と接触を確かめるための疎な配置です。
+
+```bash
+mkdir -p work/wheel-ls
+grain models levelset compact-01 --output work/wheel-ls/shapes
+cp examples/wheel-levelset.toml work/wheel-ls/grain.toml
+OMP_NUM_THREADS=4 grain-sim work/wheel-ls/grain.toml
+```
+
+- 形状の変換には `pip install '.[shapes]'` で入る SciPy が要ります。変換は一度で済みます。
+  複数形状を使う場合は `compact-01` を `all` に替え、入力に `shape_files` と `shape_ids` を指定します。
+- 走行を調べるときは、同じ level-set 形状で堆積させた層を用意してください。
+  球集合で詰めた配置の形状ファイルだけを替えると、外形が大きく重なり、開始時の反力に影響します。
+- 各粒子に対してリムと各グローサーを個別に調べ、部品表面上で粒子の距離場が局所的に最も深くなる位置に
+  接点を置きます。接点が複数あれば反力と車軸まわりのトルクにすべて寄与します。
+  `contacts.csv` の `i` は剛体番号、`j` はリムで `-1`、グローサー k で `-1-k` です。
+- 周期長の判定には、剛体の外接半径を使います（[入力の制約](../reference/input.md#wheel)）。
+  転がり抵抗なし、接線は Mindlin、付着を使う場合は一定付着に限ります。1 MPI ランクで OpenMP を使えます。
 
 ## 再開
 
@@ -167,9 +189,9 @@ runops では `wheel.csv` も `work/` に出力し、continuation では `[wheel
 
 ## 制限
 
-- 真球と球集合の剛体の明示配置に対応します。`[deposition]`、`[vibration]`、`[tribocharging]`、level-set 剛体とは組み合わせられません。
+- 真球、球集合、level-set の明示配置に対応します。`[deposition]`、`[vibration]`、`[tribocharging]` とは組み合わせられません。
 - 車輪の横移動・傾き・回転の運動方程式はありません。回転は常に指定した値です。
 - 車輪と床の接触はありません。
 - 有効半径はリムの円柱面で `rR/(r+R)`、それ以外の面で `r` です（[物理モデル](../reference/models.md#車輪)）。
   有限幅のリムの縁とグローサーの継ぎ目では、接点の切り替わりで力が不連続になります。
-- MPI では他の接点と同じく全ランクが同じ車輪の状態を持ちます（[MPI ビルド](mpi.md)）。
+- 真球の MPI 計算では他の接点と同じく全ランクが同じ車輪の状態を持ちます（[MPI ビルド](mpi.md)）。

@@ -32,7 +32,7 @@ GRAIN の入力 TOML で指定できる全キーを、節ごとにまとめて�
 | [`[vibration]`](#vibration) | 任意 | 箱・床の並進振動 |
 | [`[tribocharging]`](#tribocharging) | 任意 | 接触帯電 |
 | [`[levelset]`](#levelset) | 任意（level-set 剛体のとき） | 接点のまとめ方、仮想接触球、候補の余白、表面点の一覧 |
-| [`[wheel]`](#wheel) | 任意（真球・球集合の明示配置のとき） | 層の上を走らせる剛体の車輪 |
+| [`[wheel]`](#wheel) | 任意（真球・球集合・level-set の明示配置のとき） | 層の上を走らせる剛体の車輪 |
 | [`[output]`](#output) | 任意 | 出力ファイル |
 | [`[checkpoint]`](#checkpoint) | 任意 | checkpoint の保存と再開 |
 
@@ -298,12 +298,14 @@ level-set 剛体（`GRAINLS1` の形状ファイル）のときだけ指定で�
 | `grouser_thickness` | 実数 | m | `grousers > 0` で必須 | 周方向の厚さ t（正、`radius` 未満） |
 | `initial_angle` | 実数 | rad | `0` | 開始時の回転角 θw。グローサー k（1〜N）は角度 `θw + 2πk/N` にある。角度 0 は +x、π/2 は −z の向き |
 
-- 真球と球集合の剛体（`GRAINCLUMP1`）の明示配置（`positions`）で使えます。`[deposition]`、`[vibration]`、`[tribocharging]`、
-  `contact.normal = "none"` と組み合わせるとエラーです。level-set 剛体（`GRAINLS1`）とは実行の開始時にエラーになります。
+- 真球、球集合（`GRAINCLUMP1`）、level-set（`GRAINLS1`）の明示配置（`positions`）で使えます。`[deposition]`、`[vibration]`、`[tribocharging]`、
+  `contact.normal = "none"` と組み合わせるとエラーです。
   別の計算で作った層は明示配置か checkpoint で読み込みます。
 - 周期軸の長さは、1 個の粒子が車輪の像を 1 つだけ見るように、x では `2 × (グローサーを含む外半径) + 4 × 最大半径` より、
   `width > 0` の y では `width + 4 × 最大半径` より大きくします（JKR で車輪にも付着するときは引き離し距離の 2 倍を加えます）。
-  球集合では最大半径の代わりに最大の代理球の半径も同じ条件を満たす必要があります。
+  球集合では最大の代理球の半径も同じ条件を満たす必要があります。
+  level-set ではさらに、形状の外接半径の最大値を B（等価半径を 1 とした無次元値）、最大等価半径を r として、
+  上の「4 × 最大半径」の部分を `r × max(4B, 2(B + search_margin))` に置き換えた条件も満たす必要があります。
 - 床があるときは、開始時の車輪（グローサーを含む）が床から離れている必要があります。計算の途中で車輪が床に届いてもエラーで止まります。
   車輪と床の接触はありません。
 - 車輪の y 方向の移動と傾きはありません。

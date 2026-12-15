@@ -38,10 +38,11 @@ are based on the file's directory. Outside runops, create output subdirectories 
 
 Generation requires xy periodicity, a horizontal floor and downward gravity. Each periodic length must
 exceed four maximum radii (plus JKR separation margin). Vibration is unavailable in rain mode.
-`[wheel]` works with explicit positions of spheres or sphere clumps (not level-set bodies): no
-deposition, vibration or tribocharging. Load a bed through explicit positions copied from particles.csv
-(clumps: also orientations and shape_ids from particles.csv.shapes.csv), or restart a wheel-less
-checkpoint of identical physics with `[wheel]` added (the wheel is placed at that step; its clock starts there).
+`[wheel]` works with explicit positions of spheres, sphere clumps or level-set bodies. Omit deposition,
+vibration and tribocharging. Prepare the bed with the same shapes used for driving. Copy positions and
+orientations from particles.csv and rigid shape IDs from particles.csv.shapes.csv. Alternatively, restart
+a wheel-less checkpoint of identical physics with `[wheel]` added. The wheel clock starts at that step.
+Level-set grains use the measured mesh's signed-distance grid. Run them on one MPI rank with OpenMP.
 Unknown keys and inconsistent model parameters are errors, diagnosed by the Fortran reader.
 
 The 30-sphere template uses R=35 µm, 240×240 µm, g=1.62 m/s², dt=1e-7 s,

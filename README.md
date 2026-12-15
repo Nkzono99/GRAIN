@@ -14,6 +14,7 @@
 標準の粒子は解析的な真球です。実験的に、[実測OBJ形状を球集合で近似する非球形剛体](docs/guide/rigid-clumps.md)と、
 [CT 表面の距離場で接触させる level-set 剛体](docs/guide/levelset-bodies.md)の接触・回転にも対応します。
 複数形状を同じ計算に混ぜ、実測形状のMP4とボクセル占有率を出力できます。
+[実測形状の層と車輪の例題](docs/guide/wheel.md#実測表面の距離場を使う層)では、Apollo 11 粒子の距離場を作って有限幅の車輪を動かします。
 80 球の月面条件の配置を作って BEACH の case に変換するところまで検証しています
 （[検証](docs/validation.md)）。
 
