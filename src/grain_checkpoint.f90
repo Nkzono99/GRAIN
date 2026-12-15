@@ -588,10 +588,14 @@ contains
       count = int(min(int(size(buffer),i64),bytes-position+1))
       read(unit,pos=position,iostat=stat) buffer(:count)
       if (stat /= 0) return
+      ! Adler-32 is additive modulo 65521. Reduce once per block instead
+      ! of twice per byte. With 8192 bytes even the bound for b is < 2**35.
       do k=1,count
-        a = modulo(a+iand(int(buffer(k),i64),255_i64),65521_i64)
-        b = modulo(b+a,65521_i64)
+        a = a+iand(int(buffer(k),i64),255_i64)
+        b = b+a
       end do
+      a = modulo(a,65521_i64)
+      b = modulo(b,65521_i64)
       position = position+count
     end do
     checksum = b*65536+a
