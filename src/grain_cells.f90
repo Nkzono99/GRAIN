@@ -3,11 +3,13 @@ module grain_cells
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use grain_kinds, only: dp, i64
   use grain_particles, only: particles_t
-  use grain_domain, only: domain_t
+  use grain_domain, only: domain_t, minimum_image
   use grain_parallel, only: worker_count
   implicit none
   private
   public :: cells_t, build_cells, neighbor_cells, estimate_stencil_work
+  public :: refresh_bead_pairs, order_bead_pairs
+  integer, parameter :: pair_capacity = 12
 
   type :: cells_t
     integer :: count(3) = 1
@@ -73,6 +75,104 @@ contains
       cells%head(cell) = i
     end do
   end subroutine build_cells
+
+  ! Verlet list for a rigid bead layout. initialize_particles drops it on
+  ! insertion. Radii, owners and the domain stay fixed between insertions.
+  subroutine refresh_bead_pairs(beads, domain, reference, error)
+    type(particles_t), intent(inout) :: beads
+    type(domain_t), intent(in) :: domain
+    real(dp), allocatable, intent(inout) :: reference(:,:)
+    character(len=:), allocatable, intent(out) :: error
+    type(cells_t) :: wide
+    integer :: n, i, j, axis, cell, nearby(27), ncell, shift(3), count, workers
+    integer(i64) :: key(3)
+    real(dp) :: skin, d(3), cutoff
+    logical :: moved
+
+    n = size(beads%id)
+    workers = worker_count(n, 512)
+    skin = 0.25_dp*maxval(beads%radius)
+    if (allocated(beads%bead_pairs)) then
+      ! With displacement <= 0.45 skin per bead (on the periodic torus),
+      ! every current contact was within the padded cutoff at construction.
+      moved = .false.
+      !$omp parallel do default(none) if(workers > 1) num_threads(workers) schedule(static) &
+      !$omp& shared(beads, domain, reference, skin, n) private(d, axis) reduction(.or.:moved)
+      do i = 1, n
+        d = abs(beads%position(:,i)-reference(:,i))
+        do axis = 1, 3
+          if (domain%periodic(axis)) d(axis) = min(d(axis), domain%lengths(axis)-d(axis))
+        end do
+        if (sum(d*d) > (0.45_dp*skin)**2) moved = .true.
+      end do
+      !$omp end parallel do
+      if (.not. moved) return
+    else
+      allocate(beads%bead_pairs(0:pair_capacity,n))
+    end if
+
+    call build_cells(beads, domain, wide, error, skin)
+    if (allocated(error)) return
+    reference = beads%position
+    !$omp parallel do default(none) if(workers > 1) num_threads(workers) schedule(dynamic,128) &
+    !$omp& shared(beads, domain, wide, skin, n) private(j, shift, key, d, cutoff, cell, nearby, ncell, count)
+    do i = 1, n
+      count = 0
+      call neighbor_cells(wide, domain, i, nearby, ncell)
+      stencil: do cell = 1, ncell
+        j = wide%head(nearby(cell))
+        do while (j > i)
+          if (beads%owner(i) /= beads%owner(j)) then
+            call minimum_image(beads, domain, i, j, d, shift, key)
+            cutoff = beads%radius(i)+beads%radius(j)+skin
+            if (sum(d*d) <= cutoff**2) then
+              if (count == pair_capacity) then
+                ! Bound memory for polydisperse and crowded beds. This row
+                ! will search the normal cells, never a truncated list.
+                count = -1
+                exit stencil
+              end if
+              count = count+1
+              beads%bead_pairs(count,i) = j
+            end if
+          end if
+          j = wide%next(j)
+        end do
+      end do stencil
+      beads%bead_pairs(0,i) = count
+    end do
+    !$omp end parallel do
+  end subroutine refresh_bead_pairs
+
+  ! Match neighbor_cells in the CURRENT unpadded cells, including at a
+  ! periodic seam. x runs fastest, then y then z. Within a cell j decreases.
+  pure subroutine order_bead_pairs(cells, domain, i, partners, n)
+    type(cells_t), intent(in) :: cells
+    type(domain_t), intent(in) :: domain
+    integer, intent(in) :: i, n
+    integer, intent(inout) :: partners(:)
+    integer :: start(3), d(3), rank(pair_capacity), slot, k, r, j
+
+    if (n < 2) return
+    start = cells%index(:,i)-1
+    where (start == 0) start = merge(cells%count, 1, domain%periodic)
+    do k = 1, n
+      j = partners(k)
+      d = cells%index(:,j)-start
+      where (d < 0) d = d+cells%count
+      r = d(1)+3*d(2)+9*d(3)
+      slot = k
+      do while (slot > 1)
+        if (rank(slot-1) < r) exit
+        if (rank(slot-1) == r .and. partners(slot-1) > j) exit
+        rank(slot) = rank(slot-1)
+        partners(slot) = partners(slot-1)
+        slot = slot-1
+      end do
+      rank(slot) = r
+      partners(slot) = j
+    end do
+  end subroutine order_bead_pairs
 
   subroutine neighbor_cells(cells, domain, particle, neighbors, n)
     type(cells_t), intent(in) :: cells

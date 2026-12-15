@@ -5,7 +5,7 @@ module grain_contacts
   use grain_particles, only: particles_t
   use grain_domain, only: domain_t, minimum_image
   use grain_walls, only: plane_distance
-  use grain_cells, only: cells_t, build_cells, neighbor_cells, estimate_stencil_work
+  use grain_cells, only: cells_t, build_cells, neighbor_cells, estimate_stencil_work, order_bead_pairs
   use grain_adhesion, only: jkr_gap
   use grain_parallel, only: worker_count, partition_rows
   use grain_mpi, only: mpi_size, mpi_rank, mpi_rows, gather_mpi_pairs, contact_owner
@@ -241,9 +241,9 @@ contains
     type(pair_list_t), optional, intent(out) :: pairs
     type(contact_t) :: entry
     real(dp) :: separation(3), distance, radius_sum, gap, radius, normal(3), reach
-    integer :: i, j, cell, nneighbors, neighbors(27), shift(3), part
+    integer :: i, j, cell, nneighbors, neighbors(27), shift(3), part, next
     integer(i64) :: key(3)
-    logical :: active
+    logical :: active, listed
 
     status = search_ok
     if (keep_history) then
@@ -253,22 +253,31 @@ contains
     end if
     do i = first, last
       if (keep_history) contacts%row(i-first+1) = contacts%n + 1
-      call neighbor_cells(cells, domain, i, neighbors, nneighbors)
+      listed = allocated(particles%bead_pairs) .and. adhesion_work <= 0
+      if (listed) listed = particles%bead_pairs(0,i) >= 0
+      if (listed) then
+        nneighbors = particles%bead_pairs(0,i)
+        neighbors(:nneighbors) = particles%bead_pairs(1:nneighbors,i)
+        call order_bead_pairs(cells, domain, i, neighbors, nneighbors)
+      else
+        call neighbor_cells(cells, domain, i, neighbors, nneighbors)
+      end if
       do cell = 1, nneighbors
-        j = cells%head(neighbors(cell))
-        ! Cell lists have descending particle indices. Every later entry
-        ! also belongs to a previously searched row once j reaches i.
-        do while (j > i)
+        if (listed) then
+          next = neighbors(cell)
+        else
+          next = cells%head(neighbors(cell))
+        end if
+        ! A listed partner is a single candidate. In the full stencil the
+        ! linked list descends, so all entries after j <= i are redundant.
+        do while (next > i)
+          j = next
+          next = 0
+          if (.not. listed) next = cells%next(j)
           if (allocated(particles%owner)) then
-            if (particles%owner(i) == particles%owner(j)) then
-              j = cells%next(j)
-              cycle
-            end if
+            if (particles%owner(i) == particles%owner(j)) cycle
             if (allocated(particles%owner_neighbors)) then
-              if (.not. particles%owner_neighbors(particles%owner(i),particles%owner(j))) then
-                j = cells%next(j)
-                cycle
-              end if
+              if (.not. particles%owner_neighbors(particles%owner(i),particles%owner(j))) cycle
             end if
           end if
           call minimum_image(particles, domain, i, j, separation, shift, key)
@@ -276,14 +285,8 @@ contains
           ! Reject non-adhesive distant pairs before constructing the large
           ! history object. Clumps generate many such candidate bead pairs.
           if (adhesion_work <= 0) then
-            if (any(abs(separation) >= radius_sum)) then
-              j = cells%next(j)
-              cycle
-            end if
-            if (sum(separation**2) >= radius_sum**2) then
-              j = cells%next(j)
-              cycle
-            end if
+            if (any(abs(separation) >= radius_sum)) cycle
+            if (sum(separation**2) >= radius_sum**2) cycle
           end if
           distance = norm(separation)
           gap = 0.0_dp
@@ -310,7 +313,6 @@ contains
               call append_pair(pairs, contacts%n, i, j)
             end if
           end if
-          j = cells%next(j)
         end do
       end do
       if (domain%floor%enabled) then

@@ -3,7 +3,7 @@ program test_contact_geometry
   use grain_kinds, only: dp, i64, pi
   use grain_particles, only: particles_t, initialize_particles
   use grain_domain, only: domain_t, wrap_particles
-  use grain_cells, only: cells_t, neighbor_cells
+  use grain_cells, only: cells_t, neighbor_cells, refresh_bead_pairs
   use grain_contacts, only: contacts_t, rebuild_contacts, mdr_spring_count
   use grain_contact_force, only: contact_model_t, update_forces
   use grain_integrator, only: step_dem
@@ -13,6 +13,7 @@ program test_contact_geometry
 
   call cells_against_brute_force()
   call stencil_order()
+  call bead_lists_against_stencil()
   call forces_and_history()
   call mdr_history_rebuild()
   call corrector_geometry()
@@ -80,6 +81,63 @@ contains
       call check(contacts%n == expected_count, 'complete contact set')
     end do
   end subroutine cells_against_brute_force
+
+  subroutine bead_lists_against_stencil()
+    ! Two y cells, a longer periodic x axis, nonperiodic z, same-owner
+    ! exclusions and a dense group that must fall back to the full search.
+    integer, parameter :: n = 84
+    type(particles_t) :: p, direct
+    type(domain_t) :: d
+    type(contacts_t) :: cached, full
+    real(dp) :: x(3,n), zero(3,n)
+    real(dp), allocatable :: reference(:,:)
+    integer :: i, step
+    character(len=:), allocatable :: error
+
+    d%lengths = [12.0_dp, 4.9_dp, 0.0_dp]
+    d%periodic = [.true., .true., .false.]
+    do i = 1, n
+      x(:,i) = [12*mod(13*i,97)/97.0_dp, 4.9_dp*mod(37*i,101)/101, 5.0_dp*mod(23*i,103)/103]
+    end do
+    do i = 1, 20
+      x(:,i) = [0.04_dp*i, 0.01_dp*i, 0.0_dp]
+    end do
+    ! A pair becomes a contact without requiring a list rebuild.
+    x(:,n-1) = [11.99_dp, 1.0_dp, 12.0_dp]
+    x(:,n) = [2.06_dp, 1.0_dp, 12.0_dp]
+    zero = 0
+    call initialize_particles(p, 1.0_dp, 1.0_dp, x, zero, zero)
+    p%owner = [((i+1)/2, i=1,n)]
+    p%owner(n) = n
+    p%radius(:n-2) = [(0.7_dp+0.1_dp*mod(i,4), i=1,n-2)]
+    do step = 0, 12
+      if (step > 0) then
+        p%position(1,:) = p%position(1,:)+0.08_dp
+        p%position(1,n) = p%position(1,n)-0.12_dp
+        call wrap_particles(p, d, error)
+        call no_error(error)
+      end if
+      call refresh_bead_pairs(p, d, reference, error)
+      call no_error(error)
+      call check(any(p%bead_pairs(0,:) < 0), 'crowded row uses full search')
+      call check(p%bead_pairs(0,n-1) == 1, 'seam candidate in Verlet list')
+      if (step == 1) call close_to(reference(1,n-1), x(1,n-1), 0.0_dp, 'list survives seam crossing')
+      if (step == 2) call close_to(reference(1,n-1), p%position(1,n-1), 0.0_dp, 'list rebuilt after motion')
+      direct = p
+      deallocate(direct%bead_pairs)
+      call rebuild_contacts(direct, d, full, error)
+      call no_error(error)
+      call rebuild_contacts(p, d, cached, error)
+      call no_error(error)
+      if (step == 1) call check(cached%row(n) == cached%row(n-1)+1, 'contact formed during reuse')
+      call check(full%n == cached%n .and. all(full%row == cached%row), 'same CSR with bead lists')
+      do i = 1, full%n
+        call check(full%item(i)%j == cached%item(i)%j, 'same partner order with bead lists')
+        call check(all(full%item(i)%key == cached%item(i)%key), 'same image keys with bead lists')
+        call close_to(full%item(i)%overlap, cached%item(i)%overlap, 0.0_dp, 'same overlap with bead lists')
+      end do
+    end do
+  end subroutine bead_lists_against_stencil
 
   subroutine mdr_history_rebuild()
     type(particles_t) :: p
