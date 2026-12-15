@@ -87,27 +87,27 @@ def point_triangle_distance(p, a, b, c):
     vb = d5 * d2 - d1 * d6
     va = d3 * d6 - d5 * d4
     tiny = 1e-300
-    out = np.empty_like(p)
-    done = np.zeros(len(p), bool)
-
-    def put(mask, q):
-        m = mask & ~done
-        out[m] = q[m]
-        done[m] = True
-
-    put((d1 <= 0) & (d2 <= 0), a)
-    put((d3 >= 0) & (d4 <= d3), b)
-    v = d1 / np.where(np.abs(d1 - d3) > tiny, d1 - d3, tiny)
-    put((vc <= 0) & (d1 >= 0) & (d3 <= 0), a + v[:, None] * ab)
-    put((d6 >= 0) & (d5 <= d6), c)
-    w = d2 / np.where(np.abs(d2 - d6) > tiny, d2 - d6, tiny)
-    put((vb <= 0) & (d2 >= 0) & (d6 <= 0), a + w[:, None] * ac)
-    w = (d4 - d3) / np.where(np.abs((d4 - d3) + (d5 - d6)) > tiny, (d4 - d3) + (d5 - d6), tiny)
-    put((va <= 0) & ((d4 - d3) >= 0) & ((d5 - d6) >= 0), b + w[:, None] * (c - b))
+    # Start with the face projection. Apply the edge and vertex cases in
+    # reverse priority so that shared boundaries keep Ericson's first match.
+    # copyto writes the rows in place without two masked gathers per region.
     denom = va + vb + vc
     denom = np.where(np.abs(denom) > tiny, denom, tiny)
     v, w = vb / denom, vc / denom
-    put(np.ones(len(p), bool), a + v[:, None] * ab + w[:, None] * ac)
+    out = a + v[:, None] * ab + w[:, None] * ac
+
+    def put(mask, q):
+        np.copyto(out, q, where=mask[:, None])
+
+    bc = (d4 - d3) + (d5 - d6)
+    w = (d4 - d3) / np.where(np.abs(bc) > tiny, bc, tiny)
+    put((va <= 0) & ((d4 - d3) >= 0) & ((d5 - d6) >= 0), b + w[:, None] * (c - b))
+    w = d2 / np.where(np.abs(d2 - d6) > tiny, d2 - d6, tiny)
+    put((vb <= 0) & (d2 >= 0) & (d6 <= 0), a + w[:, None] * ac)
+    put((d6 >= 0) & (d5 <= d6), c)
+    v = d1 / np.where(np.abs(d1 - d3) > tiny, d1 - d3, tiny)
+    put((vc <= 0) & (d1 >= 0) & (d3 <= 0), a + v[:, None] * ab)
+    put((d3 >= 0) & (d4 <= d3), b)
+    put((d1 <= 0) & (d2 <= 0), a)
     return np.linalg.norm(p - out, axis=1)
 
 
@@ -144,22 +144,28 @@ def inside_grid(vertices, faces, origin, pitch, shape):
             z = u * a[t, 2] + v * b[t, 2] + w * c[t, 2]
             k = np.clip(np.ceil((z - origin[2]) / pitch).astype(int), 0, nz)
             np.add.at(count, (ci[hit], cj[hit], k[hit]), 1)
-    return (np.cumsum(count, axis=2)[:, :, :nz] % 2) == 1
+    return (np.cumsum(count, axis=2, dtype=np.int32)[:, :, :nz] % 2) == 1
 
 
-def unsigned_distance(vertices, faces, points, k=8, chunk=200000):
+def unsigned_distance(vertices, faces, points, k=8, chunk=8192):
     """Distance from points to the mesh, exact against the k triangles with the nearest centroids."""
     from scipy.spatial import cKDTree
     a, b, c = (vertices[faces[:, j]] for j in range(3))
+    k = min(k, len(faces))
+    if k < 1:
+        raise ValueError("distance evaluation needs at least one triangle")
     tree = cKDTree((a + b + c) / 3)
     out = np.empty(len(points))
     for s in range(0, len(points), chunk):
         p = points[s:s + chunk]
         _, idx = tree.query(p, k=k)
+        if k == 1:
+            idx = idx[:, None]
         best = np.full(len(p), np.inf)
         for j in range(k):
             t = idx[:, j]
-            best = np.minimum(best, point_triangle_distance(p, a[t], b[t], c[t]))
+            d = point_triangle_distance(p, a.take(t, axis=0), b.take(t, axis=0), c.take(t, axis=0))
+            best = np.minimum(best, d)
         out[s:s + chunk] = best
     return out
 
@@ -189,8 +195,13 @@ def build(vertices, faces, *, pitch=0.02, margin=0.1, spacing=0.05, seed=0, k=8)
     lo, hi = vertices.min(0) - margin, vertices.max(0) + margin
     shape = tuple(int(math.ceil((hi[d] - lo[d]) / pitch)) + 1 for d in range(3))
     axes = [lo[d] + pitch * np.arange(shape[d]) for d in range(3)]
-    X, Y, Z = np.meshgrid(*axes, indexing="ij")
-    points = np.stack([X.ravel(order="F"), Y.ravel(order="F"), Z.ravel(order="F")], axis=1)
+    # Fill one array in x-fastest order without allocating three grid
+    # arrays and three flattened copies per parallel shape build.
+    grid = np.empty((*shape[::-1], 3))
+    grid[..., 0] = axes[0]
+    grid[..., 1] = axes[1][:, None]
+    grid[..., 2] = axes[2][:, None, None]
+    points = grid.reshape(-1, 3)
     dist = unsigned_distance(vertices, faces, points, k=k)
     inside = inside_grid(vertices, faces, lo, pitch, shape).ravel(order="F")
     phi = np.where(inside, -dist, dist).reshape(shape, order="F")
@@ -290,7 +301,7 @@ def build_library(output, model="all", *, pitch=0.02, margin=0.1, spacing=0.05, 
     tasks = [(str(resources().joinpath(n)), str(output / f"{n}.levelset"), kw) for n in names]
     if processes > 1:
         from multiprocessing import Pool
-        with Pool(processes) as pool:
+        with Pool(min(processes, len(tasks))) as pool:
             records = pool.map(_build_one, tasks, chunksize=1)
     else:
         records = [_build_one(t) for t in tasks]

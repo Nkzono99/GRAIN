@@ -52,6 +52,21 @@ class LevelSetFiles(unittest.TestCase):
         np.testing.assert_allclose(d, [0.5, math.sqrt(2), 2.0, math.sqrt(2) / 2])
 
     @unittest.skipUnless(HAVE_SCIPY, "building needs scipy")
+    def test_distance_chunks_and_small_mesh(self):
+        v, f = box(2.0, 1.0, 0.5)
+        points = np.random.default_rng(917).uniform(-1.5, 1.5, size=(317, 3))
+        gap = np.abs(points) - [1.0, 0.5, 0.25]
+        expected = np.linalg.norm(np.maximum(gap, 0), axis=1) - np.minimum(gap.max(axis=1), 0)
+        d = levelset.unsigned_distance(v, f, points, k=len(f), chunk=31)
+        np.testing.assert_allclose(d, expected, atol=1e-14)
+        np.testing.assert_array_equal(d, levelset.unsigned_distance(v, f, points, k=24))
+        # A one-triangle query has a 1-D cKDTree result, even at the
+        # default k when the mesh itself contains just one triangle.
+        one = levelset.unsigned_distance(v, f[:1], points, chunk=43)
+        triangle = [np.repeat(v[i][None], len(points), axis=0) for i in f[0]]
+        np.testing.assert_array_equal(one, levelset.point_triangle_distance(points, *triangle))
+
+    @unittest.skipUnless(HAVE_SCIPY, "building needs scipy")
     def test_build_box(self):
         v, f = box(2.0, 1.0, 0.5)
         shape = levelset.build(v, f, pitch=0.05, margin=0.1, spacing=0.1)
@@ -59,8 +74,13 @@ class LevelSetFiles(unittest.TestCase):
         phi, origin, pitch = shape["phi"], shape["origin"], shape["pitch"]
         centre = tuple(int(round(-origin[k] / pitch)) for k in range(3))
         self.assertAlmostEqual(float(phi[centre]), -0.25, delta=1e-6)
-        corner = (0, 0, 0)       # grid corner: outside, nearest the box corner
-        self.assertGreater(float(phi[corner]), 0)
+        # Different extents distinguish the x-fastest output order from
+        # the in-memory order of the xyz component grid.
+        for axis in range(3):
+            site = list(centre)
+            site[axis] = 0
+            self.assertAlmostEqual(float(phi[tuple(site)]), 0.1, delta=1e-6)
+        self.assertAlmostEqual(float(phi[0, 0, 0]), math.sqrt(3) * 0.1, delta=1e-6)
         nodes = shape["nodes"]
         self.assertTrue(np.all(np.max(np.abs(nodes) / [1.0, 0.5, 0.25], axis=1) > 1 - 1e-9))
         with self.assertRaises(ValueError):
