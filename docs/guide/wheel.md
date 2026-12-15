@@ -179,6 +179,10 @@ OMP_NUM_THREADS=4 grain-sim work/wheel-ls/grain.toml
   `contacts.csv` の `i` は剛体番号、`j` はリムで `-1`、グローサー k で `-1-k` です。
 - 周期長の判定には、剛体の外接半径を使います（[入力の制約](../reference/input.md#wheel)）。
   転がり抵抗なし、接線は Mindlin、付着を使う場合は一定付着に限ります。1 MPI ランクで OpenMP を使えます。
+- 鉛直反力を調べる場合は、標準出力の `contacts found late` と `largest offset / radius` も記録してください。
+  遅れが大きければ、同じ短い区間を表面点間隔（`--spacing`）を狭めて比較します。
+  生成物は別のディレクトリに置き、各解像度で元の入力から始めます。形状ファイルの異なる checkpoint は使えません。
+  [接触を検出する時刻と力積の比較](../records/2026-12-15-cad-speed.md#グローサーに触れる突起の検出)も参照してください。
 
 ## 再開
 

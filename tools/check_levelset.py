@@ -327,6 +327,27 @@ diagnostics_file="diagnostics.csv"
 
     PLATES = "grousers=4\ngrouser_height=1.0\ngrouser_thickness=0.8\n"
 
+    def test_wheel_example_lands_and_drives(self):
+        source = (Path(__file__).resolve().parents[1] / "examples/wheel-levelset.toml").read_text()
+        reference = self.root / "example-full-search"
+        for directory, threads, extra in ((reference, 1, "\n[levelset]\nlist_skin = 0.0\n"),
+                                           (self.root / "example", 2, "")):
+            directory.mkdir()
+            (directory / "shapes").symlink_to(SHAPES, target_is_directory=True)
+            (directory / "grain.toml").write_text(source + extra)
+            result = subprocess.run([EXE, "grain.toml"], cwd=directory, capture_output=True, text=True,
+                                    env=dict(os.environ, OMP_NUM_THREADS=str(threads), OMP_DYNAMIC="FALSE"))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("dropped for leaving a distance grid: 0", result.stdout)
+            rows = self.table(directory / "wheel.csv")
+            self.assertEqual(rows[0]["contacts"], 0)
+            self.assertTrue(any(r["contacts"] and r["omega_rad_s"] > 0 and r["fz_n"] > 0 for r in rows))
+            self.assertTrue((directory / "state.bin").is_file())
+        # The two checkpoint signatures differ by the explicit list_skin setting.
+        for name in ("particles.csv", "particles.csv.shapes.csv", "contacts.csv", "wheel.csv",
+                     "summary.json", "diagnostics.csv"):
+            self.assertEqual((reference / name).read_bytes(), (self.root / "example" / name).read_bytes(), name)
+
     def test_wheel_rim_sides_edges_and_plates(self):
         # Each centre is 0.995 from the closest part. Use the one-bead
         # analytic solution as an independent check of projection and motion.

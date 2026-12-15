@@ -43,6 +43,9 @@ vibration and tribocharging. Prepare the bed with the same shapes used for drivi
 orientations from particles.csv and rigid shape IDs from particles.csv.shapes.csv. Alternatively, restart
 a wheel-less checkpoint of identical physics with `[wheel]` added. The wheel clock starts at that step.
 Level-set grains use the measured mesh's signed-distance grid. Run them on one MPI rank with OpenMP.
+Check the solver's late-contact count and largest offset relative to the grain radius. When those
+affect wheel loads, compare a shorter surface-node spacing (`grain models levelset --spacing`) from
+the same initial input in a separate directory. A checkpoint binds the original shape files.
 Unknown keys and inconsistent model parameters are errors, diagnosed by the Fortran reader.
 
 The 30-sphere template uses R=35 µm, 240×240 µm, g=1.62 m/s², dt=1e-7 s,
