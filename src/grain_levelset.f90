@@ -24,6 +24,8 @@ module grain_levelset
   use grain_vectors, only: cross
   use grain_particles, only: particles_t
   use grain_domain, only: domain_t, minimum_image
+  use grain_parallel, only: worker_count
+  use grain_cells, only: cells_t, build_cells, neighbor_cells
   use grain_walls, only: plane_distance
   use grain_contact_types, only: contact_t
   use grain_contact_law, only: contact_model_t, evaluate_contact
@@ -72,15 +74,31 @@ module grain_levelset
 
   ! Nodes of a pair (j = 0: floor) that may become candidates, in the order of a full scan:
   ! node(:n_i) of body i, node(n_i+1:n) of body j, with their sampled distances when listed.
-  ! Valid while the relative motion since the reference state (rot_i, rot_j, s, height)
+  ! Valid while the relative motion since the listed pose
   ! stays within the skin.
   type :: node_list_t
     integer :: j = 0, id_i = 0, id_j = 0, n_i = 0, n = 0
     integer(i64) :: key(3) = 0
     logical :: valid = .false.
-    real(dp) :: rot_i(3,3) = 0, rot_j(3,3) = 0, s(3) = 0, height = 0
+    ! Relative pose when listed. For the floor, shift_i holds the normal in i.
+    real(dp) :: relative(3,3) = 0, shift_i(3) = 0, shift_j(3) = 0, height = 0
     integer, allocatable :: node(:)
     real(dp), allocatable :: value(:)
+  end type
+
+  ! Each row has a single writer during a search. Keep its storage across steps;
+  ! the ordered CSR below, not this scratch space, is the restart state.
+  type :: patch_t
+    type(contact_t) :: item
+    real(dp) :: point(3), lever_j(3), anchor(3), offset
+  end type
+
+  type :: search_row_t
+    integer :: n = 0, nlist = 0
+    type(patch_t), allocatable :: patch(:)
+    type(node_list_t), allocatable :: list(:)
+    integer(i64) :: late = 0, off_grid = 0, lists_built = 0, lists_kept = 0
+    real(dp) :: max_offset = 0, max_overlap = 0
   end type
 
   type :: patches_t
@@ -96,9 +114,7 @@ module grain_levelset
     integer(i64) :: late = 0                      ! contacts found late (offset set at birth)
     integer(i64) :: off_grid = 0                  ! searches dropped for leaving a distance grid
     real(dp) :: max_offset = 0                    ! largest offset / smaller body radius so far
-    integer :: nlist = 0
-    integer, allocatable :: list_row(:)           ! CSR by body i
-    type(node_list_t), allocatable :: list(:)
+    type(search_row_t), allocatable :: work(:)
     integer(i64) :: lists_built = 0, lists_kept = 0
   end type
 contains
@@ -175,8 +191,11 @@ contains
   subroutine lipschitz_bound(shape)
     type(levelset_shape_t), intent(inout) :: shape
     real(dp) :: d(3)
-    integer :: i, j, k
+    integer :: i, j, k, workers
+    workers = worker_count(size(shape%phi), 32768)
     d = 0
+    !$omp parallel do default(none) if(workers > 1) num_threads(workers) schedule(static) &
+    !$omp& shared(shape) private(i,j) reduction(max:d)
     do k = 1, shape%n(3)
       do j = 1, shape%n(2)
         do i = 1, shape%n(1)
@@ -186,6 +205,7 @@ contains
         end do
       end do
     end do
+    !$omp end parallel do
     ! Small allowance for rounding in the interpolation.
     shape%lipschitz = max(1.0_dp, (1+1e-6_dp)*norm2(d)/shape%pitch)
   end subroutine
@@ -195,17 +215,23 @@ contains
   subroutine prefilter(shape)
     type(levelset_shape_t), intent(inout) :: shape
     real(dp), allocatable :: line(:)
-    integer :: i, j, k
+    integer :: i, j, k, workers
+    workers = worker_count(size(shape%phi), 32768)
     allocate(shape%coef(shape%n(1), shape%n(2), shape%n(3)))
+    ! The recurrence is serial along a line. Other lines of the same axis
+    ! are independent; each axis must finish before the next one starts.
+    !$omp parallel default(none) if(workers > 1) num_threads(workers) shared(shape) private(line,i,j,k)
     allocate(line(maxval(shape%n)))
-    shape%coef = shape%phi
+    !$omp do schedule(static)
     do k = 1, shape%n(3)
       do j = 1, shape%n(2)
-        line(:shape%n(1)) = shape%coef(:,j,k)
+        line(:shape%n(1)) = shape%phi(:,j,k)
         call filter(line(:shape%n(1)))
         shape%coef(:,j,k) = real(line(:shape%n(1)), real32)
       end do
     end do
+    !$omp end do
+    !$omp do schedule(static)
     do k = 1, shape%n(3)
       do i = 1, shape%n(1)
         line(:shape%n(2)) = shape%coef(i,:,k)
@@ -213,6 +239,8 @@ contains
         shape%coef(i,:,k) = real(line(:shape%n(2)), real32)
       end do
     end do
+    !$omp end do
+    !$omp do schedule(static)
     do j = 1, shape%n(2)
       do i = 1, shape%n(1)
         line(:shape%n(3)) = shape%coef(i,j,:)
@@ -220,6 +248,9 @@ contains
         shape%coef(i,j,:) = real(line(:shape%n(3)), real32)
       end do
     end do
+    !$omp end do
+    deallocate(line)
+    !$omp end parallel
   contains
     subroutine filter(c)
       real(dp), intent(inout) :: c(:)
@@ -454,31 +485,12 @@ contains
     character(len=:), allocatable, intent(out) :: error
     real(dp), intent(in), optional :: history_velocity(:,:), history_omega(:,:)
     logical, intent(in), optional :: same_geometry
-    type(patches_t) :: old
     type(particles_t) :: virtual
     type(contact_t) :: entry
-    real(dp), allocatable :: rot(:,:,:), cand(:,:), depth(:)
-    integer, allocatable :: bucket_head(:), bucket_next(:)
-    integer :: nbucket, offsets(3,27), ox, oy, oz
-    real(dp) :: s(3), cutoff, reference, force(3), ci(3), cj(3), hvi(3), hvj(3), hwi(3), hwj(3)
-    integer :: n, i, j, k, a, b, shift(3), ncand
-    integer(i64) :: key(3)
-    logical :: lists
+    real(dp) :: reference, force(3), ci(3), cj(3), hvi(3), hvj(3), hwi(3), hwj(3)
+    integer :: n, i, j, k, a, b, workers
 
     n = size(bodies%id)
-    k = 0
-    do oz = -1, 1
-      do oy = -1, 1
-        do ox = -1, 1
-          k = k+1
-          offsets(:,k) = [ox, oy, oz]
-        end do
-      end do
-    end do
-    allocate(rot(3,3,n))
-    do i = 1, n
-      rot(:,:,i) = rotation_matrix(bodies%orientation(:,i))
-    end do
     if (present(same_geometry)) then
       if (same_geometry .and. allocated(patches%row)) then
         if (size(patches%row) == n+1) then
@@ -492,44 +504,8 @@ contains
         end if
       end if
     end if
-    call move_alloc(patches%item, old%item)
-    call move_alloc(patches%row, old%row)
-    call move_alloc(patches%point, old%point)
-    call move_alloc(patches%lever_j, old%lever_j)
-    call move_alloc(patches%anchor, old%anchor)
-    call move_alloc(patches%offset, old%offset)
-    old%n = patches%n
-    patches%n = 0
-    patches%max_overlap = 0
-    allocate(patches%item(max(16, 2*old%n)), patches%point(3, max(16, 2*old%n)))
-    allocate(patches%lever_j(3, size(patches%item)), patches%anchor(3, size(patches%item)), patches%row(n+1))
-    allocate(patches%offset(size(patches%item)))
-    lists = settings%list_skin > 0
-    call move_alloc(patches%list, old%list)
-    call move_alloc(patches%list_row, old%list_row)
-    old%nlist = patches%nlist
-    patches%nlist = 0
-    allocate(patches%list(max(16, old%nlist+16)), patches%list_row(n+1))
-    allocate(cand(3,256), depth(256))
-    do i = 1, n
-      patches%row(i) = patches%n+1
-      patches%list_row(i) = patches%nlist+1
-      if (domain%floor%enabled) then
-        if (plane_distance(domain%floor, bodies%position(:,i)) <= &
-            shapes(shape_id(i))%bound*bodies%radius(i)+settings%search_margin*bodies%radius(i)) &
-          call find_patches(i, 0, [0.0_dp, 0.0_dp, 0.0_dp], [0, 0, 0], [0_i64, 0_i64, 0_i64])
-      end if
-      do j = i+1, n
-        call minimum_image(bodies, domain, i, j, s, shift, key)
-        cutoff = shapes(shape_id(i))%bound*bodies%radius(i)+shapes(shape_id(j))%bound*bodies%radius(j) &
-          +settings%search_margin*min(bodies%radius(i), bodies%radius(j))
-        if (any(abs(s) > cutoff)) cycle
-        if (sum(s**2) > cutoff**2) cycle
-        call find_patches(i, j, s, shift, key)
-      end do
-    end do
-    patches%row(n+1) = patches%n+1
-    patches%list_row(n+1) = patches%nlist+1
+    call rebuild_patches(bodies, shapes, shape_id, domain, settings, patches, dt, error)
+    if (allocated(error)) return
 
 100 bodies%force = 0
     bodies%torque = 0
@@ -537,6 +513,10 @@ contains
     reference = model%reference_overlap_ratio*settings%contact_radius_ratio*sum(bodies%radius)/n
     allocate(virtual%radius(2*patches%n), virtual%mass(2*patches%n), virtual%inertia(2*patches%n))
     allocate(virtual%velocity(3,2*patches%n), virtual%omega(3,2*patches%n))
+    workers = worker_count(patches%n, 64)
+    !$omp parallel do default(none) num_threads(workers) if(workers > 1) schedule(static) &
+    !$omp& shared(patches, virtual, bodies, settings, history_velocity, history_omega, reference, model, dt) &
+    !$omp& private(i, j, a, b, ci, cj, hvi, hvj, hwi, hwj, entry)
     do k = 1, patches%n
       i = patches%item(k)%i
       j = patches%item(k)%j
@@ -582,16 +562,213 @@ contains
       entry%i = i
       entry%j = j
       patches%item(k) = entry
-      force = entry%fn*entry%normal+entry%ft
-      bodies%force(:,i) = bodies%force(:,i)+force
-      bodies%torque(:,i) = bodies%torque(:,i)+cross(patches%point(:,k), force)+entry%mr
-      if (j > 0) then
-        bodies%force(:,j) = bodies%force(:,j)-force
-        bodies%torque(:,j) = bodies%torque(:,j)-cross(patches%lever_j(:,k), force)-entry%mr
-      end if
+    end do
+    !$omp end parallel do
+    ! A body may participate in many rows. Sum in the original contact order.
+    do k = 1, patches%n
+      associate (entry => patches%item(k))
+        i = entry%i
+        j = entry%j
+        force = entry%fn*entry%normal+entry%ft
+        bodies%force(:,i) = bodies%force(:,i)+force
+        bodies%torque(:,i) = bodies%torque(:,i)+cross(patches%point(:,k), force)+entry%mr
+        if (j > 0) then
+          bodies%force(:,j) = bodies%force(:,j)-force
+          bodies%torque(:,j) = bodies%torque(:,j)-cross(patches%lever_j(:,k), force)-entry%mr
+        end if
+      end associate
     end do
     if (any(.not. ieee_is_finite(bodies%force)) .or. any(.not. ieee_is_finite(bodies%torque))) &
       error = 'Non-finite level-set contact force; check material, dt and overlap.'
+  end subroutine levelset_forces
+
+  subroutine rebuild_patches(bodies, shapes, shape_id, domain, settings, patches, dt, error)
+    type(particles_t), intent(in) :: bodies
+    type(levelset_shape_t), intent(in) :: shapes(:)
+    integer, intent(in) :: shape_id(:)
+    type(domain_t), intent(in) :: domain
+    type(levelset_settings_t), intent(in) :: settings
+    type(patches_t), intent(inout) :: patches
+    real(dp), intent(in) :: dt
+    character(len=:), allocatable, intent(out) :: error
+    type(cells_t) :: cells
+    type(search_row_t), allocatable :: rows(:)
+    real(dp), allocatable :: rot(:,:,:), bound(:)
+    real(dp) :: max_radius, width
+    integer :: i, k, l, n, capacity, workers
+
+    n = size(bodies%id)
+    allocate(rot(3,3,n), bound(n))
+    do i = 1, n
+      rot(:,:,i) = rotation_matrix(bodies%orientation(:,i))
+      bound(i) = shapes(shape_id(i))%bound*bodies%radius(i)
+    end do
+    ! A 27-cell stencil must span the sum of the enclosing radii AND the
+    ! candidate margin. For tiny systems the direct loop costs less.
+    if (n > 64) then
+      max_radius = maxval(bodies%radius)
+      width = 2*maxval(bound)+settings%search_margin*max_radius
+      call build_cells(bodies, domain, cells, error, max(0.0_dp, width-2*max_radius)+8*spacing(width))
+      if (allocated(error)) return
+    end if
+    if (allocated(patches%work)) then
+      if (size(patches%work) == n) call move_alloc(patches%work, rows)
+    end if
+    if (.not. allocated(rows)) then
+      allocate(rows(n))
+      ! Rain appends bodies. Keep the lists of the rows that already existed.
+      if (allocated(patches%work)) then
+        do i = 1, min(n, size(patches%work))
+          rows(i)%nlist = patches%work(i)%nlist
+          call move_alloc(patches%work(i)%list, rows(i)%list)
+          call move_alloc(patches%work(i)%patch, rows(i)%patch)
+        end do
+        deallocate(patches%work)
+      end if
+    end if
+
+    workers = worker_count(n, 2)
+    !$omp parallel default(none) num_threads(workers) if(workers > 1) &
+    !$omp& shared(bodies, shapes, shape_id, domain, settings, dt, rot, bound, cells, patches, rows)
+    call search_rows(bodies, shapes, shape_id, domain, settings, dt, rot, bound, cells, patches, rows)
+    !$omp end parallel
+
+    ! Only now is it safe to overwrite the previous geometry and histories.
+    if (allocated(patches%row)) then
+      if (size(patches%row) /= n+1) deallocate(patches%row)
+    end if
+    if (.not. allocated(patches%row)) allocate(patches%row(n+1))
+    patches%row(1) = 1
+    patches%max_overlap = 0
+    do i = 1, n
+      patches%row(i+1) = patches%row(i)+rows(i)%n
+      patches%max_overlap = max(patches%max_overlap, rows(i)%max_overlap)
+      patches%max_offset = max(patches%max_offset, rows(i)%max_offset)
+      patches%late = patches%late+rows(i)%late
+      patches%off_grid = patches%off_grid+rows(i)%off_grid
+      patches%lists_built = patches%lists_built+rows(i)%lists_built
+      patches%lists_kept = patches%lists_kept+rows(i)%lists_kept
+    end do
+    patches%n = patches%row(n+1)-1
+    if (allocated(patches%item)) then
+      if (size(patches%item) < patches%n) &
+        deallocate(patches%item, patches%point, patches%lever_j, patches%anchor, patches%offset)
+    end if
+    if (.not. allocated(patches%item)) then
+      capacity = max(16, 2*patches%n)
+      allocate(patches%item(capacity), patches%point(3,capacity), patches%lever_j(3,capacity), &
+               patches%anchor(3,capacity), patches%offset(capacity))
+    end if
+    !$omp parallel do default(none) num_threads(workers) if(workers > 1 .and. n >= 512) schedule(static) &
+    !$omp& shared(n, patches, rows) private(k,l)
+    do i = 1, n
+      do l = 1, rows(i)%n
+        k = patches%row(i)+l-1
+        patches%item(k) = rows(i)%patch(l)%item
+        patches%point(:,k) = rows(i)%patch(l)%point
+        patches%lever_j(:,k) = rows(i)%patch(l)%lever_j
+        patches%anchor(:,k) = rows(i)%patch(l)%anchor
+        patches%offset(k) = rows(i)%patch(l)%offset
+      end do
+    end do
+    !$omp end parallel do
+    call move_alloc(rows, patches%work)
+  end subroutine rebuild_patches
+
+  ! Each worker has private candidate and hash buffers for all rows it visits.
+  ! A dynamic schedule balances empty rows and expensive asperity refinements.
+  subroutine search_rows(bodies, shapes, shape_id, domain, settings, dt, rot, bound, cells, old, rows)
+    type(particles_t), intent(in) :: bodies
+    type(levelset_shape_t), intent(in) :: shapes(:)
+    integer, intent(in) :: shape_id(:)
+    type(domain_t), intent(in) :: domain
+    type(levelset_settings_t), intent(in) :: settings
+    real(dp), intent(in) :: dt, rot(:,:,:), bound(:)
+    type(cells_t), intent(in) :: cells
+    type(patches_t), intent(in) :: old
+    type(search_row_t), target, intent(inout) :: rows(:)
+    type(search_row_t), pointer :: row
+    integer, parameter :: direct_limit = 48
+    real(dp), allocatable :: cand(:,:), depth(:), found(:,:), found_depth(:), found_normal(:,:)
+    integer, allocatable :: bucket_head(:), bucket_next(:), partner(:), grown(:), label(:)
+    integer :: nbucket, offsets(3,27), ox, oy, oz, ncand
+    real(dp) :: s(3), cutoff
+    integer :: i, j, k, shift(3), nold, neighbors(27), count_cells, cell_id, count_pairs, slot
+    integer(i64) :: key(3)
+    logical :: lists
+
+    k = 0
+    do oz = -1, 1
+      do oy = -1, 1
+        do ox = -1, 1
+          k = k+1
+          offsets(:,k) = [ox, oy, oz]
+        end do
+      end do
+    end do
+    lists = settings%list_skin > 0
+    allocate(cand(3,128), depth(128), partner(32), found(3,144), found_depth(144), label(144))
+    allocate(found_normal(3,144))
+    allocate(bucket_head(0:255), bucket_next(128))
+    !$omp do schedule(dynamic,1)
+    do i = 1, size(rows)
+      row => rows(i)
+      nold = row%nlist
+      row%nlist = 0
+      row%n = 0
+      row%late = 0
+      row%off_grid = 0
+      row%lists_kept = 0
+      row%lists_built = 0
+      row%max_offset = 0
+      row%max_overlap = 0
+      if (domain%floor%enabled) then
+        if (plane_distance(domain%floor, bodies%position(:,i)) <= bound(i)+settings%search_margin*bodies%radius(i)) &
+          call find_patches(i, 0, [0.0_dp, 0.0_dp, 0.0_dp], [0, 0, 0], [0_i64, 0_i64, 0_i64])
+      end if
+      if (.not. allocated(cells%head)) then
+        do j = i+1, size(rows)
+          call minimum_image(bodies, domain, i, j, s, shift, key)
+          cutoff = bound(i)+bound(j)+settings%search_margin*min(bodies%radius(i), bodies%radius(j))
+          if (any(abs(s) > cutoff)) cycle
+          if (sum(s**2) <= cutoff**2) call find_patches(i, j, s, shift, key)
+        end do
+        cycle
+      end if
+      ! Keep only actual bounding-sphere hits and sort those small rows by j.
+      ! The order must match the direct search even at a periodic seam.
+      count_pairs = 0
+      call neighbor_cells(cells, domain, i, neighbors, count_cells)
+      do cell_id = 1, count_cells
+        j = cells%head(neighbors(cell_id))
+        do while (j > i)
+          call minimum_image(bodies, domain, i, j, s, shift, key)
+          cutoff = bound(i)+bound(j)+settings%search_margin*min(bodies%radius(i), bodies%radius(j))
+          if (sum(s**2) <= cutoff**2) then
+            if (count_pairs == size(partner)) then
+              allocate(grown(2*count_pairs))
+              grown(:count_pairs) = partner
+              call move_alloc(grown, partner)
+            end if
+            slot = count_pairs+1
+            do while (slot > 1)
+              if (partner(slot-1) < j) exit
+              partner(slot) = partner(slot-1)
+              slot = slot-1
+            end do
+            partner(slot) = j
+            count_pairs = count_pairs+1
+          end if
+          j = cells%next(j)
+        end do
+      end do
+      do slot = 1, count_pairs
+        j = partner(slot)
+        call minimum_image(bodies, domain, i, j, s, shift, key)
+        call find_patches(i, j, s, shift, key)
+      end do
+    end do
+    !$omp end do
   contains
     ! Candidates of body i against body j (image at separation s) or the floor (j = 0).
     subroutine find_patches(i, j, s, shift, key)
@@ -600,8 +777,6 @@ contains
       integer(i64), intent(in) :: key(3)
       real(dp) :: eps, link, near, merge, x(3), xa(3), point(3), normal(3), overlap, pa, pb, ga(3), gb(3), skin
       real(dp) :: moved_i, moved_j, lip_i, lip_j
-      real(dp), allocatable :: found(:,:), found_depth(:)
-      integer, allocatable :: label(:)
       integer :: c, d, m, l, k, nfound, o, cell(3), li
       logical :: seed, changed, ok
       eps = settings%search_margin*bodies%radius(i)
@@ -620,20 +795,21 @@ contains
       skin = settings%list_skin*bodies%radius(i)
       if (j > 0) skin = settings%list_skin*min(bodies%radius(i), bodies%radius(j))
       if (lists .and. list_usable(i, j, eps, skin)) then
-        li = take_list(i, j, key)
-        if (current(patches%list(li), i, j, s, skin, moved_i, moved_j)) then
-          patches%lists_kept = patches%lists_kept+1
+        li = take_list(j, key)
+        if (current(row%list(li), i, j, s, skin, moved_i, moved_j)) then
+          row%lists_kept = row%lists_kept+1
         else
-          call build_list(patches%list(li), i, j, s, eps, skin)
-          patches%lists_built = patches%lists_built+1
+          call build_list(row%list(li), i, j, s, eps, skin)
+          row%lists_built = row%lists_built+1
           moved_i = 0
           moved_j = 0
         end if
+        if (row%list(li)%n == 0) return
         ! Largest drop of a listed node's sampled distance since the list was built.
         lip_i = shapes(shape_id(i))%lipschitz
         lip_j = 1
         if (j > 0) lip_j = shapes(shape_id(j))%lipschitz
-        associate(list => patches%list(li))
+        associate(list => row%list(li))
           call collect_listed(i, [0.0_dp, 0.0_dp, 0.0_dp], j, s, eps, list%node(:list%n_i), &
             list%value(:list%n_i), lip_j*moved_i*(1+1e-6_dp))
           if (j > 0) call collect_listed(j, s, i, [0.0_dp, 0.0_dp, 0.0_dp], eps, list%node(list%n_i+1:list%n), &
@@ -646,8 +822,14 @@ contains
         if (j > 0) call collect(j, s, i, [0.0_dp, 0.0_dp, 0.0_dp], eps)
       end if
       if (ncand == 0) return
-      allocate(found(3,ncand+16), found_depth(ncand+16))
-      call hash_candidates(near)
+      if (ncand+16 > size(found_depth)) then
+        deallocate(found, found_depth, found_normal, label)
+        allocate(found_normal(3,2*ncand+16))
+        allocate(found(3,2*ncand+16), found_depth(2*ncand+16), label(2*ncand+16))
+      end if
+      ! Most grazing contacts have so few nodes that checking them directly
+      ! costs less than constructing and probing 27 hash buckets per node.
+      if (ncand > direct_limit) call hash_candidates(near)
       nfound = 0
       ! Previous contacts of this pair first (they move little per step), then the nodes.
       if (allocated(old%row)) then
@@ -655,13 +837,13 @@ contains
           do k = old%row(i), old%row(i+1)-1
             if (old%item(k)%j /= j) cycle
             if (any(old%item(k)%key /= key)) cycle
-            if (nfound == size(found_depth)) exit
+            if (nfound == ncand+16) exit
             x = bodies%radius(i)*matmul(rot(:,:,i), old%anchor(:,k))
             call refine(i, j, s, x, pa, ga, pb, gb, ok)
             if (ok) then
-              call keep(found, found_depth, nfound, merge, x, -(pa+pb))
+              call keep(nfound, merge, x, -(pa+pb), patch_normal(j, ga, gb))
             else
-              patches%off_grid = patches%off_grid+1
+              row%off_grid = row%off_grid+1
             end if
           end do
         end if
@@ -670,38 +852,48 @@ contains
       ! minimum of phi_i + phi_other (each touching asperity) is a contact of its own.
       do c = 1, ncand
         seed = .true.
-        cell = floor(cand(:,c)/near)
-        neighbours: do o = 1, 27
-          d = bucket_head(bucket(cell+offsets(:,o)))
-          do while (d > 0)
-            if (d /= c) then
-              if (depth(d) < depth(c) .or. (depth(d) == depth(c) .and. d < c)) then
-                if (sum((cand(:,d)-cand(:,c))**2) < near**2) then
-                  seed = .false.
-                  exit neighbours
-                end if
+        if (ncand <= direct_limit) then
+          do d = 1, ncand
+            if (depth(d) < depth(c) .or. (depth(d) == depth(c) .and. d < c)) then
+              if (sum((cand(:,d)-cand(:,c))**2) < near**2) then
+                seed = .false.
+                exit
               end if
             end if
-            d = bucket_next(d)
           end do
-        end do neighbours
+        else
+          cell = floor(cand(:,c)/near)
+          neighbours: do o = 1, 27
+            d = bucket_head(bucket(cell+offsets(:,o)))
+            do while (d > 0)
+              if (d /= c) then
+                if (depth(d) < depth(c) .or. (depth(d) == depth(c) .and. d < c)) then
+                  if (sum((cand(:,d)-cand(:,c))**2) < near**2) then
+                    seed = .false.
+                    exit neighbours
+                  end if
+                end if
+              end if
+              d = bucket_next(d)
+            end do
+          end do neighbours
+        end if
         if (.not. seed) cycle
         ! Seeds next to a contact already found are refined too: an asperity beside a
         ! shallower contact is a minimum of its own (the same minimum is merged by keep).
-        if (nfound == size(found_depth)) exit
+        if (nfound == ncand+16) exit
         x = cand(:,c)
         call refine(i, j, s, x, pa, ga, pb, gb, ok)
         if (ok) then
-          call keep(found, found_depth, nfound, merge, x, -(pa+pb))
+          call keep(nfound, merge, x, -(pa+pb), patch_normal(j, ga, gb))
         else
-          patches%off_grid = patches%off_grid+1
+          row%off_grid = row%off_grid+1
         end if
       end do
       if (nfound == 0) return
       ! Constant adhesion: contacts of this pair closer than link (single linkage) share one
       ! pull-off force, as proxy contacts of rigid clumps do.
-      allocate(label(nfound))
-      label = [(m, m = 1, nfound)]
+      label(:nfound) = [(m, m = 1, nfound)]
       changed = .true.
       do while (changed)
         changed = .false.
@@ -718,12 +910,7 @@ contains
       end do
       do m = 1, nfound
         point = found(:,m)
-        call evaluate_pair(i, j, s, point, pa, ga, pb, gb, ok)
-        if (j > 0) then
-          normal = gb-ga
-        else
-          normal = domain%floor%normal
-        end if
+        normal = found_normal(:,m)
         if (norm2(normal) <= epsilon(1.0_dp)) normal = domain%floor%normal
         normal = normal/norm2(normal)
         overlap = max(found_depth(m), tiny(1.0_dp))
@@ -733,15 +920,23 @@ contains
         ! Spring history follows a contact only while its point moves little on body i: when the
         ! contact jumps elsewhere the spring restarts (dissipative, never an energy gain).
         call append_patch(i, j, shift, key, point, point-s, xa, normal, overlap, 0.25_dp*link/bodies%radius(i))
-        patches%item(patches%n)%adhesion_scale = 1.0_dp/real(count(label == label(m)), dp)
+        row%patch(row%n)%item%adhesion_scale = 1.0_dp/real(count(label(:nfound) == label(m)), dp)
       end do
     end subroutine
 
+    ! The final spline evaluation in refine already has both gradients.
+    pure function patch_normal(j, ga, gb) result(normal)
+      integer, intent(in) :: j
+      real(dp), intent(in) :: ga(3), gb(3)
+      real(dp) :: normal(3)
+      normal = gb
+      if (j > 0) normal = gb-ga
+    end function
+
     ! Add a refined minimum with positive overlap; minima closer than merge are one contact.
-    subroutine keep(found, found_depth, nfound, merge, x, overlap)
-      real(dp), intent(inout) :: found(:,:), found_depth(:)
+    subroutine keep(nfound, merge, x, overlap, normal)
       integer, intent(inout) :: nfound
-      real(dp), intent(in) :: merge, x(3), overlap
+      real(dp), intent(in) :: merge, x(3), overlap, normal(3)
       integer :: q
       if (overlap <= 0) return
       do q = 1, nfound
@@ -749,6 +944,7 @@ contains
           if (overlap > found_depth(q)) then
             found(:,q) = x
             found_depth(q) = overlap
+            found_normal(:,q) = normal
           end if
           return
         end if
@@ -756,6 +952,7 @@ contains
       nfound = nfound+1
       found(:,nfound) = x
       found_depth(nfound) = overlap
+      found_normal(:,nfound) = normal
     end subroutine
 
     ! Add nodes of body p (position offset op, relative to i) lying within eps of the other
@@ -881,39 +1078,42 @@ contains
       if (q > 0) list_limit = eps+shapes(shape_id(q))%lipschitz*skin*(1+1e-6_dp)
     end function
 
-    ! The list of this pair and image from the previous call, moved here, or an empty one.
-    integer function take_list(i, j, key) result(li)
-      integer, intent(in) :: i, j
+    ! Slots 1:row%nlist belong to the current step. In the common case
+    ! the next pair is unchanged and even the list metadata stays in place.
+    integer function take_list(j, key) result(li)
+      integer, intent(in) :: j
       integer(i64), intent(in) :: key(3)
       integer :: k
-      if (patches%nlist == size(patches%list)) call grow_lists()
-      patches%nlist = patches%nlist+1
-      li = patches%nlist
-      if (allocated(old%list_row)) then
-        if (i < size(old%list_row)) then
-          do k = old%list_row(i), old%list_row(i+1)-1
-            if (old%list(k)%j /= j) cycle
-            if (any(old%list(k)%key /= key)) cycle
-            call move_list(old%list(k), patches%list(li))
-            return
-          end do
+      type(node_list_t) :: tmp
+      if (.not. allocated(row%list)) allocate(row%list(4))
+      row%nlist = row%nlist+1
+      li = row%nlist
+      do k = li, nold
+        if (row%list(k)%j /= j .or. any(row%list(k)%key /= key)) cycle
+        if (k /= li) then
+          call move_list(row%list(li), tmp)
+          call move_list(row%list(k), row%list(li))
+          call move_list(tmp, row%list(k))
         end if
-      end if
-      patches%list(li)%valid = .false.
-      patches%list(li)%j = j
-      patches%list(li)%key = key
-      patches%list(li)%n = 0
-      patches%list(li)%n_i = 0
+        return
+      end do
+      ! Keep a displaced old pair available for subsequent lookups.
+      if (nold == size(row%list)) call grow_lists()
+      nold = nold+1
+      if (li < nold) call move_list(row%list(li), row%list(nold))
+      row%list(li)%valid = .false.
+      row%list(li)%j = j
+      row%list(li)%key = key
     end function
 
     subroutine grow_lists()
       type(node_list_t), allocatable :: grown(:)
       integer :: k
-      allocate(grown(2*size(patches%list)))
-      do k = 1, patches%nlist
-        call move_list(patches%list(k), grown(k))
+      allocate(grown(2*size(row%list)))
+      do k = 1, nold
+        call move_list(row%list(k), grown(k))
       end do
-      call move_alloc(grown, patches%list)
+      call move_alloc(grown, row%list)
     end subroutine
 
     subroutine move_list(from, to)
@@ -946,17 +1146,17 @@ contains
       if (list%id_i /= bodies%id(i)) return
       if (j > 0) then
         if (list%id_j /= bodies%id(j)) return
-        turn = norm2(matmul(transpose(rot(:,:,j)), rot(:,:,i))-matmul(transpose(list%rot_j), list%rot_i))
+        turn = norm2(matmul(transpose(rot(:,:,j)), rot(:,:,i))-list%relative)
         moved_i = turn*bodies%radius(i)*shapes(shape_id(i))%bound &
-          +norm2(matmul(transpose(rot(:,:,j)), s)-matmul(transpose(list%rot_j), list%s))
+          +norm2(matmul(transpose(rot(:,:,j)), s)-list%shift_i)
         if (moved_i > skin) return
         moved_j = turn*bodies%radius(j)*shapes(shape_id(j))%bound &
-          +norm2(matmul(transpose(rot(:,:,i)), s)-matmul(transpose(list%rot_i), list%s))
+          +norm2(matmul(transpose(rot(:,:,i)), s)-list%shift_j)
         if (moved_j > skin) return
       else
         moved_i = abs(plane_distance(domain%floor, bodies%position(:,i))-list%height) &
           +norm2(matmul(transpose(rot(:,:,i)), domain%floor%normal) &
-          -matmul(transpose(list%rot_i), domain%floor%normal))*bodies%radius(i)*shapes(shape_id(i))%bound
+          -list%shift_i)*bodies%radius(i)*shapes(shape_id(i))%bound
         if (moved_i > skin) return
       end if
       ok = .true.
@@ -972,18 +1172,17 @@ contains
       list%j = j
       list%id_i = bodies%id(i)
       list%id_j = 0
-      list%rot_i = rot(:,:,i)
-      list%rot_j = 0
-      list%s = s
       list%height = 0
       list%n = 0
       if (j > 0) then
         list%id_j = bodies%id(j)
-        list%rot_j = rot(:,:,j)
+        list%relative = matmul(transpose(rot(:,:,j)), rot(:,:,i))
+        list%shift_i = matmul(transpose(rot(:,:,j)), s)
+        list%shift_j = matmul(transpose(rot(:,:,i)), s)
       else
+        list%shift_i = matmul(transpose(rot(:,:,i)), domain%floor%normal)
         list%height = plane_distance(domain%floor, bodies%position(:,i))
       end if
-      if (.not. allocated(list%node)) allocate(list%node(64), list%value(64))
       call gather(list, i, [0.0_dp, 0.0_dp, 0.0_dp], j, s, list_limit(j, eps, skin))
       list%n_i = list%n
       if (j > 0) call gather(list, j, s, i, [0.0_dp, 0.0_dp, 0.0_dp], list_limit(i, eps, skin))
@@ -1012,6 +1211,7 @@ contains
             node = sp%cluster_node(k)
             call node_distance(p, op, q, m, t, rq, node, limit, value, x)
             if (value >= limit) cycle
+            if (.not. allocated(list%node)) allocate(list%node(32), list%value(32))
             if (list%n == size(list%node)) then
               allocate(grown(2*list%n), grown_value(2*list%n))
               grown(:list%n) = list%node(:list%n)
@@ -1089,9 +1289,11 @@ contains
       do while (nbucket < 2*ncand)
         nbucket = 2*nbucket
       end do
-      if (allocated(bucket_head)) deallocate(bucket_head, bucket_next)
-      allocate(bucket_head(0:nbucket-1), bucket_next(ncand))
-      bucket_head = 0
+      if (size(bucket_head) < nbucket) then
+        deallocate(bucket_head, bucket_next)
+        allocate(bucket_head(0:nbucket-1), bucket_next(nbucket/2))
+      end if
+      bucket_head(:nbucket-1) = 0
       do c = 1, ncand
         b = bucket(floor(cand(:,c)/h))
         bucket_next(c) = bucket_head(b)
@@ -1193,8 +1395,7 @@ contains
       integer, intent(in) :: i, j, shift(3)
       integer(i64), intent(in) :: key(3)
       real(dp), intent(in) :: point(3), lever_j(3), anchor(3), normal(3), overlap, limit
-      type(contact_t), allocatable :: grown(:)
-      real(dp), allocatable :: g1(:,:), g2(:,:), g3(:,:), g4(:)
+      type(patch_t), allocatable :: larger(:)
       type(contact_t) :: entry
       integer :: k, best
       real(dp) :: d, dbest, offset, approach(3)
@@ -1247,30 +1448,25 @@ contains
         if (j > 0) approach = approach-bodies%velocity(:,j)-cross(bodies%omega(:,j), lever_j)
         offset = max(0.0_dp, overlap-2*abs(dot_product(approach, normal))*dt)
         if (offset > 0) then
-          patches%late = patches%late+1
-          patches%max_offset = max(patches%max_offset, offset/d)
+          row%late = row%late+1
+          row%max_offset = max(row%max_offset, offset/d)
         end if
       end if
-      if (patches%n == size(patches%item)) then
-        allocate(grown(2*patches%n), g1(3,2*patches%n), g2(3,2*patches%n), g3(3,2*patches%n), g4(2*patches%n))
-        grown(:patches%n) = patches%item(:patches%n)
-        g1(:,:patches%n) = patches%point(:,:patches%n)
-        g2(:,:patches%n) = patches%lever_j(:,:patches%n)
-        g3(:,:patches%n) = patches%anchor(:,:patches%n)
-        g4(:patches%n) = patches%offset(:patches%n)
-        call move_alloc(grown, patches%item)
-        call move_alloc(g1, patches%point)
-        call move_alloc(g2, patches%lever_j)
-        call move_alloc(g3, patches%anchor)
-        call move_alloc(g4, patches%offset)
+      if (.not. allocated(row%patch)) allocate(row%patch(4))
+      if (row%n == size(row%patch)) then
+        allocate(larger(2*row%n))
+        larger(:row%n) = row%patch
+        call move_alloc(larger, row%patch)
       end if
-      patches%n = patches%n+1
-      patches%item(patches%n) = entry
-      patches%point(:,patches%n) = point
-      patches%lever_j(:,patches%n) = lever_j
-      patches%anchor(:,patches%n) = anchor
-      patches%offset(patches%n) = offset
-      patches%max_overlap = max(patches%max_overlap, overlap/d)
+      row%n = row%n+1
+      associate (patch => row%patch(row%n))
+        patch%item = entry
+        patch%point = point
+        patch%lever_j = lever_j
+        patch%anchor = anchor
+        patch%offset = offset
+      end associate
+      row%max_overlap = max(row%max_overlap, overlap/d)
     end subroutine
   end subroutine
 

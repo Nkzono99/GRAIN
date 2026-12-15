@@ -9,6 +9,7 @@ compact-01, elongated-04 and flat-01 are used. The level-set sphere is built her
 """
 import csv
 import math
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -56,7 +57,7 @@ class LevelSet(unittest.TestCase):
         cls.temporary.cleanup()
 
     def run_case(self, name, shapes, *, positions, velocities, omega, orientations=None, ids=None, steps, dt,
-                 gravity="[0.0,0.0,-1.62]", domain="", material="", extra="", success=True):
+                 gravity="[0.0,0.0,-1.62]", domain="", material="", extra="", success=True, threads=None):
         directory = self.root / name
         directory.mkdir()
         files = ",".join(f'"../{s}"' for s in shapes)
@@ -83,7 +84,8 @@ diagnostics_file="diagnostics.csv"
 {extra}
 '''
         (directory / "grain.toml").write_text(config)
-        result = subprocess.run([EXE, directory / "grain.toml"], capture_output=True, text=True, cwd=directory)
+        env = dict(os.environ, OMP_NUM_THREADS=str(threads), OMP_DYNAMIC="FALSE") if threads else None
+        result = subprocess.run([EXE, directory / "grain.toml"], capture_output=True, text=True, cwd=directory, env=env)
         (directory / "stdout.txt").write_text(result.stdout)
         if not success:
             self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -259,6 +261,33 @@ diagnostics_file="diagnostics.csv"
         for name in ("lists-default", "lists-0.03"):
             for f in outputs:
                 self.assertEqual(results[name][f], results["lists-0"][f], f"{name} {f}")
+
+    def test_parallel_periodic_sheet(self):
+        # Above the cell-search threshold; every body touches the floor,
+        # both x and both y neighbours including those across the two seams.
+        nx, ny, pitch = 9, 8, 1.998
+        n = nx * ny
+        expected = set()
+        positions = []
+        for i in range(n):
+            x, y = i % nx, i // nx
+            positions.append([pitch * x, pitch * y, 0.999])
+            expected.add((i + 1, 0))
+            for j in (y * nx + (x + 1) % nx, ((y + 1) % ny) * nx + x):
+                expected.add(tuple(sorted((i + 1, j + 1))))
+        case = dict(positions=positions, velocities=[[0.03, -0.01, 0.0]] * n, omega=[[0.0, 0.1, 0.03]] * n,
+                    steps=8, dt=1e-5, domain=f"lengths=[{pitch*nx},{pitch*ny},0.0]\n"
+                    "periodic_axes=['x','y']\nfloor_offset=0.0", material=MATERIAL.format(young=1e5, e=0.5, mu=0.5),
+                    extra='[checkpoint]\nfile="state.bin"')
+        for threads in (1, 4):
+            name = f"sheet-{threads}"
+            self.run_case(name, ["sphere.levelset"], threads=threads, **case)
+            with (self.root / name / "contacts.csv").open() as stream:
+                pairs = [(int(row["i"]), int(row["j"])) for row in csv.DictReader(stream)]
+            self.assertEqual(pairs, sorted(expected))
+        for artifact in ("particles.csv", "contacts.csv", "summary.json", "diagnostics.csv", "state.bin"):
+            self.assertEqual((self.root / "sheet-1" / artifact).read_bytes(),
+                             (self.root / "sheet-4" / artifact).read_bytes(), artifact)
 
     def test_checkpoint_preserves_contact_patches(self):
         shapes = ["sphere.levelset"]
