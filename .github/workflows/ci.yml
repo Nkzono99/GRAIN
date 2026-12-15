@@ -48,13 +48,33 @@ jobs:
           python tools/check_mixed_clumps.py "$GRAIN_TEST_EXECUTABLE"
           python -m unittest discover -s test/python -v
           python tools/check_runops.py build/runops-integration "$GRAIN_TEST_EXECUTABLE"
-      - name: Source, wheel, editable and Git installation contracts
+      - name: Measured level-set grains, wheel contacts and restart
         if: matrix.profile == 'release'
         env:
           INSTALL_PROFILE: generic
         run: |
           python -m pip install '.[shapes]'
           python -m unittest discover -s test/python -p test_regolith.py -v
+          python -m unittest discover -s test/python -p test_levelset.py -v
+          for shape in compact-01 elongated-04 flat-01; do
+            grain models levelset "$shape" --output build/levelset-checks
+          done
+          python tools/check_levelset.py "$PWD/build/python-tests/bin/grain-sim" build/levelset-checks -v
+      - name: Source, wheel, editable and Git installation contracts
+        if: matrix.profile == 'release'
+        env:
+          INSTALL_PROFILE: generic
+        run: |
           python -m pip install build
           python -m build --outdir build/package-dist
           python tools/check_packaging.py build/package-dist
+      - name: Preserve tested distributions for a tagged release
+        if: matrix.profile == 'release' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: grain-distributions
+          path: |
+            build/package-dist/*.whl
+            build/package-dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
