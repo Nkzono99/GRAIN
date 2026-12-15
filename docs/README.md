@@ -14,6 +14,7 @@
 | [レゴリスモデル集](guide/regolith-library.md) | 同梱24形状の取り出し、STL再変換、座標系とデータ利用条件 |
 | [箱・床の振動](guide/vibration.md) | 振動の設定、無振動の対照、座標系 |
 | [接触帯電](guide/tribocharging.md) | donor–acceptor モデルの設定、粒径による極性、出力、制限 |
+| [車輪で層を走らせる](guide/wheel.md) | 層の読み込み、車輪の置き方と駆動、牽引力・トルク・沈下の読み方、再開 |
 | [解析と可視化](guide/analysis.md) | 充填率と配位数、Python からの読み込み、図・動画・HTML |
 | [BEACH への受け渡し](guide/beach-export.md) | 重なりの処理、メッシュの分割、粒子 ID の対応 |
 | [runops で運用する](guide/runops.md) | project の準備、case と run、成否の判定、再開 |
@@ -24,7 +25,7 @@
 |---|---|
 | [入力パラメータ一覧](reference/input.md) | TOML の全キー、型、単位、既定値、指定条件 |
 | [出力ファイル](reference/output.md) | CSV・JSON の列、snapshot と checkpoint の形式、再開の規則 |
-| [物理モデルと数値法](reference/models.md) | 接触力、付着、転がり、履歴、時間積分、姿勢、振動の式 |
+| [物理モデルと数値法](reference/models.md) | 接触力、付着、転がり、履歴、時間積分、姿勢、振動、車輪の式 |
 | [検証](validation.md) | 各モデルを何と比べ、どこまで一致したか |
 | [モデルと数値法の原稿](manuscript/README.md) | 導出と文献の議論をまとめた LaTeX 原稿 |
 

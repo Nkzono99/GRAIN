@@ -7,13 +7,14 @@
 - **接触モデル:** Hertz／線形の法線力、Coulomb 摩擦（単一ばね、または部分滑りを解像する MDR）、
   EPSD 転がり抵抗、一定の引き剥がし力／JKR の付着
 - **堆積:** 雨降り、一括沈降、付着なしで沈降させてから付着を有効にする手順。6 種類の半径分布、箱・床の振動
-- **境界:** x/y 周期境界と水平な床
+- **境界:** x/y 周期境界と水平な床。層の上を指定した速度・滑り率で転がる剛体の車輪（グローサー付き）
 - **出力:** 粒子・接点の CSV、静止判定の要約、姿勢付き snapshot。真球・球集合・level-set 剛体は [checkpoint から再開](docs/guide/packing.md#途中から再開する)できます
 - **後処理:** 充填率と配位数の高さ分布、3D 図と動画、BEACH の球・床メッシュへの変換、runops での運用
 
 標準の粒子は解析的な真球です。実験的に、[実測OBJ形状を球集合で近似する非球形剛体](docs/guide/rigid-clumps.md)と、
 [CT 表面の距離場で接触させる level-set 剛体](docs/guide/levelset-bodies.md)の接触・回転にも対応します。
 複数形状を同じ計算に混ぜ、実測形状のMP4とボクセル占有率を出力できます。
+[実測形状の層と車輪の例題](docs/guide/wheel.md#実測表面の距離場を使う層)では、Apollo 11 粒子の距離場を作って有限幅の車輪を動かします。
 80 球の月面条件の配置を作って BEACH の case に変換するところまで検証しています
 （[検証](docs/validation.md)）。
 
@@ -68,6 +69,7 @@ KUDPC ではビルドと計算を計算ノードで行います。
 |---|---|
 | インストールして例題を動かす | [はじめての計算](docs/getting-started.md) |
 | 堆積配置を作る | [堆積配置を作る](docs/guide/packing.md)、[半径分布](docs/guide/radius-distributions.md)、[箱・床の振動](docs/guide/vibration.md)、[接触帯電](docs/guide/tribocharging.md) |
+| 層を車輪で走らせる | [車輪で層を走らせる](docs/guide/wheel.md) |
 | 結果を調べる・渡す | [解析と可視化](docs/guide/analysis.md)、[BEACH への受け渡し](docs/guide/beach-export.md)、[runops で運用する](docs/guide/runops.md) |
 | 仕様を引く | [入力パラメータ一覧](docs/reference/input.md)、[出力ファイル](docs/reference/output.md)、[物理モデルと数値法](docs/reference/models.md) |
 | 検証を確かめる | [検証](docs/validation.md)、[検証記録](docs/records/README.md) |

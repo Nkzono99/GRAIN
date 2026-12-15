@@ -14,14 +14,19 @@ module grain_clump_simulator
   use grain_deposition, only: deposition_t,deposition_state_t,initialize_deposition,insert_rain,uniform,check_settling
   use grain_rigid, only: clump_shape_t,read_clump,rotation_matrix,rigid_omega,rigid_drift
   use grain_vectors, only: cross
-  use grain_io, only: diagnostics_file_t,write_particles_csv,write_contacts_csv,write_summary
+  use grain_parallel, only: worker_count
+  use grain_io, only: diagnostics_file_t,wheel_file_t,write_particles_csv,write_contacts_csv,write_summary
   use grain_checkpoint, only: write_snapshot, write_rigid_checkpoint, read_rigid_checkpoint, checkpoint_shape_identity
   use grain_vibration, only: box_motion,vibration_end
   use grain_levelset, only: levelset_shape_t,levelset_settings_t,patches_t,is_levelset_file,read_levelset, &
     levelset_forces,write_patches_csv
+  use grain_wheel, only: place_wheel,begin_wheel_step,end_wheel_step,wheel_reaction,sample_wheel, &
+    wheel_floor_clearance,wheel_outer_radius
   implicit none
   private
   public :: run_clumps
+  ! Largest body count for the n**2 body-pair contact mask (see rebuild_proxies).
+  integer, parameter :: mask_bodies = 1000
 contains
   subroutine run_clumps(cfg,error)
     type(config_t), intent(in) :: cfg
@@ -34,7 +39,7 @@ contains
     type(deposition_state_t) :: state
     type(domain_t) :: contact_domain
     real(dp), allocatable :: momentum(:,:),principal(:,:),offset(:,:),vhalf(:,:),lhalf(:,:),vh(:,:),wh(:,:)
-    real(dp), allocatable :: x(:,:),v(:,:),w(:,:),grown(:,:)
+    real(dp), allocatable :: grown(:,:)
     real(dp) :: r(3,3),u1,u2,u3,kinetic,translation,rotation,overlap,residual,weight,scale,bound
     ! Box-frame vibration as for spheres: coordinates follow the floor and every body
     ! feels -m*a_box at its centre of mass (no torque in a non-rotating frame).
@@ -42,6 +47,11 @@ contains
     ! Active contact model: adhesion stays off until settle_then_adhere switches it on.
     type(contact_model_t) :: model
     type(diagnostics_file_t) :: diagnostics
+    ! contact_domain carries the current wheel state for beads and surface patches.
+    type(wheel_file_t) :: wheel_file
+    logical :: wheel, wheel_restored
+    real(dp) :: envelope
+    character(len=:), allocatable :: radii_name
     integer :: n,i,a,k,j,axis,h,ns,ntotal
     integer(i64) :: completed
     integer(i64), allocatable :: shape_identity(:,:)
@@ -49,7 +59,7 @@ contains
     character(len=:), allocatable :: status
     type(levelset_shape_t), allocatable :: lshapes(:)
     type(levelset_settings_t) :: lset
-    type(patches_t) :: patches
+    type(patches_t), allocatable :: patches
     logical :: levelset
     character(len=:), allocatable :: path
 
@@ -71,6 +81,8 @@ contains
       return
     end if
     ns=max(1,size(cfg%shape_files))
+    wheel = cfg%domain%wheel%enabled
+    wheel_restored = .false.
     restarting = len(cfg%restart_file) > 0
     checkpointing = len(cfg%checkpoint_file) > 0
     if (restarting .or. checkpointing) allocate(shape_identity(2,ns))
@@ -123,8 +135,16 @@ contains
       error='[levelset] requires level-set (GRAINLS1) shape files.'
       return
     end if
+    if (.not. levelset .and. cfg%wheel_levelset_search_margin > 0) then
+      error='wheel.levelset_search_margin requires level-set (GRAINLS1) shape files.'
+      return
+    end if
+
+    ! An unallocated actual argument omits the optional patches argument
+    ! of the rigid checkpoint routines for sphere clumps.
+    if (levelset) allocate(patches)
     lset=levelset_settings_t(cfg%levelset_patch_ratio,cfg%levelset_contact_radius_ratio,cfg%levelset_search_margin, &
-      cfg%levelset_list_skin)
+      cfg%levelset_list_skin,cfg%wheel_levelset_search_margin)
     bound=maxval(shapes%bound)
     ntotal=size(cfg%radii)
     if (cfg%deposition%mode/='explicit') ntotal=cfg%deposition%count
@@ -148,6 +168,35 @@ contains
         return
       end if
     end do
+    if (wheel) then
+      ! The image is chosen per bead for clumps and per body for level sets.
+      scale=cfg%radius
+      if (size(cfg%radii)>0) scale=maxval(cfg%radii)
+      if (levelset) then
+        envelope=scale*max(4*bound,2*(bound+lset%wheel_margin()))
+        radii_name='four bounding radii (or the larger search envelope).'
+      else
+        envelope=0
+        do h=1,ns
+          envelope=max(envelope,maxval(shapes(h)%radius))
+        end do
+        envelope=4*envelope*scale
+        radii_name='four bead radii.'
+      end if
+      if (cfg%domain%periodic(1) .and. cfg%domain%lengths(1) <= &
+          2*wheel_outer_radius(cfg%domain%wheel)+envelope) then
+        error='domain.lengths x must exceed the wheel diameter including grousers plus '//radii_name
+        return
+      end if
+      if (cfg%domain%periodic(2) .and. cfg%domain%wheel%width > 0 .and. &
+          cfg%domain%lengths(2) <= cfg%domain%wheel%width+envelope) then
+        error='domain.lengths y must exceed wheel.width plus '//radii_name
+        return
+      end if
+    end if
+    contact_domain=cfg%domain
+    contact_domain%gravity=0
+    if (wheel) call place_wheel(contact_domain%wheel,cfg%domain%lengths,cfg%domain%periodic)
     generated=cfg%deposition%mode /= 'explicit'
     source=cfg%deposition
     source%radius_min=source%radius_min*bound
@@ -156,12 +205,12 @@ contains
     if (allocated(source%radius_edges)) source%radius_edges=source%radius_edges*bound
     completed=0
     if (restarting) then
-      if (levelset) then
-        call read_rigid_checkpoint(cfg%restart_file,cfg%signature,max(1,shapes(shape_id)%n),completed,bodies, &
-          momentum,state,shape_identity,contacts,error,patches)
+      if (wheel) then
+        call read_rigid_checkpoint(cfg%restart_file,cfg%restart_signature,max(1,shapes(shape_id)%n),completed,bodies, &
+          momentum,state,shape_identity,contacts,error,patches,contact_domain%wheel,cfg%wheel_signature,wheel_restored)
       else
-        call read_rigid_checkpoint(cfg%restart_file,cfg%signature,shapes(shape_id)%n,completed,bodies, &
-          momentum,state,shape_identity,contacts,error)
+        call read_rigid_checkpoint(cfg%restart_file,cfg%restart_signature,max(1,shapes(shape_id)%n),completed,bodies, &
+          momentum,state,shape_identity,contacts,error,patches)
       end if
       if (.not. allocated(error)) then
         if (completed > cfg%steps) error='run.steps is earlier than the checkpoint step.'
@@ -199,22 +248,29 @@ contains
     if (allocated(error)) return
     call box_motion(cfg%vibration,completed*cfg%dt,box_x,box_v,box_a)
     gravity_now=cfg%domain%gravity-box_a
-    if (restarting) then
+    if (restarting .and. (wheel_restored .or. .not. wheel)) then
       ! The checkpoint contains the force and torque for the next half kick.
       ! Refresh only derived kinematics and leave saved contact histories alone.
-      call update_proxies()
+      call update_velocities()
     else
+      ! A wheel placed on a bed checkpoint adds its contacts to the saved ones.
       call forces(0.0_dp)
     end if
     if (allocated(error)) return
     ready_time = vibration_end(cfg%vibration)
     if (cfg%resuming) then
       call diagnostics%open(cfg%diagnostics_file, rigid=.true., error=error, keep_through=completed)
+      if (wheel .and. .not. allocated(error)) call wheel_file%open(cfg%wheel_file, error, keep_through=completed)
     else
       call diagnostics%open(cfg%diagnostics_file, rigid=.true., error=error)
+      if (wheel .and. .not. allocated(error)) call wheel_file%open(cfg%wheel_file, error)
     end if
+    ! A wheel placed by this run records its starting state.
+    if (wheel .and. .not. wheel_restored .and. .not. allocated(error)) &
+      call wheel_file%append(completed, real(completed, dp)*cfg%dt, contact_domain%wheel, cfg%domain%lengths, error)
     if (.not. allocated(error)) call evolve()
     call diagnostics%close(error)
+    call wheel_file%close(error)
     if (allocated(error)) return
     if (cfg%snapshot_interval>0) then
       call write_snapshot(cfg%snapshot_prefix,completed,cfg%dt,bodies,error)
@@ -224,6 +280,13 @@ contains
     if (.not. ieee_is_finite(kinetic) .or. any(.not. ieee_is_finite(bodies%orientation))) then
       error='Non-finite rigid clump state; reduce dt.'
       return
+    end if
+    if (wheel) then
+      if (any(.not. ieee_is_finite([contact_domain%wheel%center, contact_domain%wheel%velocity, &
+          contact_domain%wheel%force, contact_domain%wheel%torque]))) then
+        error='Non-finite wheel state; check the wheel load, mass and dt.'
+        return
+      end if
     end if
     if (checkpointing) then
       call save_checkpoint(completed)
@@ -246,8 +309,15 @@ contains
     if (state%converged) status='converged'
     k=contacts%n
     if (levelset) k=patches%n
-    if (len(cfg%summary_file)>0) call write_summary(cfg%summary_file,status,completed,cfg%dt,n, &
-      k,kinetic,overlap,residual,error,translation,rotation,'total')
+    if (len(cfg%summary_file)>0) then
+      if (wheel) then
+        call write_summary(cfg%summary_file,status,completed,cfg%dt,n,k,kinetic,overlap,residual,error, &
+          translation,rotation,'total',wheel=contact_domain%wheel,lengths=cfg%domain%lengths)
+      else
+        call write_summary(cfg%summary_file,status,completed,cfg%dt,n,k,kinetic,overlap,residual,error, &
+          translation,rotation,'total')
+      end if
+    end if
     if (levelset) then
       print '(a,i0,a,i0,3a)', 'Level-set bodies: ',n,' bodies, ',ns,' shapes; status=',status
       if (lset%list_skin>0) print '(a,i0,a,i0)', 'Level-set node lists: built ',patches%lists_built, &
@@ -261,7 +331,7 @@ contains
   contains
     subroutine evolve()
       integer(i64) :: step
-      integer :: i, oldn
+      integer :: i, oldn, workers
       real(dp) :: time
       logical :: changed, enable_adhesion
 
@@ -294,35 +364,55 @@ contains
             state%quiet=0
           end if
         end if
+        if (wheel) then
+          ! The wheel moves through the same stages as the bodies (see step_dem).
+          call begin_wheel_step(contact_domain%wheel,cfg%domain%lengths,cfg%domain%periodic,cfg%dt)
+          if (cfg%domain%floor%enabled) then
+            if (wheel_floor_clearance(contact_domain%wheel,cfg%domain%floor) <= 0) then
+              error='The wheel reached the floor; raise wheel.center, deepen the bed or reduce the load.'
+              return
+            end if
+          end if
+        end if
         call kick(cfg%dt/2)
         vhalf=bodies%velocity
         lhalf=momentum
         bodies%position=bodies%position+cfg%dt*bodies%velocity
+        workers=worker_count(n,128)
+        !$omp parallel do default(none) if(workers>1) num_threads(workers) schedule(static) &
+        !$omp& shared(n,bodies,momentum,principal,cfg)
         do i=1,n
           call rigid_drift(bodies%orientation(:,i),momentum(:,i),principal(:,i),cfg%dt)
         end do
+        !$omp end parallel do
         call wrap_particles(bodies,cfg%domain,error)
         if (allocated(error)) return
-        call update_proxies()
+        call update_geometry()
         if (allocated(error)) return
-        if (levelset) then
-          vh=bodies%velocity
-          wh=bodies%omega
-        else
-          vh=beads%velocity
-          wh=beads%omega
-        end if
+        ! Write the midpoint velocities directly into the history buffers.
+        call body_velocities(vh,wh)
         ! Full-step predictor for dashpots; spring history uses midpoint velocity.
         call kick(cfg%dt/2)
         call forces(cfg%dt,vh,wh)
         if (allocated(error)) return
+        if (wheel) call end_wheel_step(contact_domain%wheel,cfg%dt)
         bodies%velocity=vhalf
         momentum=lhalf
         call kick(cfg%dt/2)
-        ! Positions did not move since the call above (level-set bodies reuse its contacts).
+        ! Neither bodies nor wheel moved during the last kick. Only velocities changed.
         call forces(0.0_dp,same_geometry=.true.)
         if (allocated(error)) return
         completed=step
+        if (wheel) then
+          call sample_wheel(contact_domain%wheel)
+          if (modulo(step,int(cfg%wheel_interval,i64))==0) then
+            call wheel_file%append(step,time,contact_domain%wheel,cfg%domain%lengths,error)
+            if (allocated(error)) return
+            contact_domain%wheel%force_sum=0
+            contact_domain%wheel%torque_sum=0
+            contact_domain%wheel%samples=0
+          end if
+        end if
         if (modulo(step,int(cfg%deposition%check_interval,i64))==0) then
           call measure()
           call diagnostics%append(step, time, n, kinetic, overlap, residual, translation, rotation, &
@@ -354,16 +444,21 @@ contains
 
     subroutine save_checkpoint(step)
       integer(i64), intent(in) :: step
+      integer :: rows
 
-      ! A run resuming from this checkpoint keeps the diagnostics rows up to its step.
+      ! A run resuming from this checkpoint keeps the diagnostics and wheel rows up to its step.
       call diagnostics%flush(error)
       if (allocated(error)) return
-      if (levelset) then
+      call wheel_file%flush(error)
+      if (allocated(error)) return
+      rows=n
+      if (.not. levelset) rows=size(beads%id)
+      if (wheel) then
         call write_rigid_checkpoint(cfg%checkpoint_file,cfg%signature,step,bodies,momentum,state, &
-          shape_identity,n,contacts,error,patches)
+          shape_identity,rows,contacts,error,patches,contact_domain%wheel,cfg%wheel_signature)
       else
         call write_rigid_checkpoint(cfg%checkpoint_file,cfg%signature,step,bodies,momentum,state, &
-          shape_identity,size(beads%id),contacts,error)
+          shape_identity,rows,contacts,error,patches)
       end if
     end subroutine save_checkpoint
 
@@ -389,7 +484,10 @@ contains
     end subroutine
     subroutine rebuild_proxies()
       integer :: map_unit, stat
+      real(dp), allocatable :: x(:,:)
+      if (allocated(vh)) deallocate(vh,wh)
       if (levelset) then
+        allocate(vh(3,n),wh(3,n))
         open(newunit=map_unit,file=cfg%particles_file//'.shapes.csv',status='replace',iostat=stat)
         if (stat/=0) then
           error='Cannot write body shape map.'
@@ -402,7 +500,7 @@ contains
         close(map_unit)
         return
       end if
-      if (allocated(x)) deallocate(x,v,w,offset)
+      if (allocated(offset)) deallocate(offset)
       if (allocated(first_bead)) deallocate(first_bead)
       allocate(first_bead(n+1))
       first_bead(1)=1
@@ -410,11 +508,13 @@ contains
         first_bead(i+1)=first_bead(i)+shapes(shape_id(i))%n
       end do
       k=first_bead(n+1)-1
-      allocate(x(3,k),v(3,k),w(3,k),offset(3,k))
-      x=0; v=0; w=0
-      call initialize_particles(beads,1.0_dp,1.0_dp,x,v,w)
+      allocate(x(3,k),vh(3,k),wh(3,k),offset(3,k))
+      x=0; vh=0; wh=0
+      call initialize_particles(beads,1.0_dp,1.0_dp,x,vh,wh)
       allocate(beads%owner(size(x,2)))
-      allocate(beads%owner_neighbors(n,n))
+      ! The body-pair mask costs n**2 per force evaluation; large beds rely on
+      ! the bead cells alone. Both find the same contacts in the same order.
+      if (n <= mask_bodies) allocate(beads%owner_neighbors(n,n))
       allocate(beads%owner_radius(n))
       beads%owner_radius=bodies%radius(:n)
       do i=1,n
@@ -438,30 +538,34 @@ contains
         write(map_unit,'(i0,3(",",i0))') i,shape_id(i),first_bead(i),first_bead(i+1)-1
       end do
       close(map_unit)
+      call update_geometry()
     end subroutine
-    subroutine update_proxies()
-      integer :: b,c,shift(3)
+
+    ! Rebuild offsets, wrapped positions and the broad phase once per drift
+    ! or change of bead layout. Kicks leave all three unchanged.
+    subroutine update_geometry()
+      integer :: b,c,shift(3),i,a,h,k,workers
+      real(dp) :: r(3,3)
       integer(i64) :: key(3)
       real(dp) :: separation(3),cutoff
-      if (levelset) then
-        do i=1,n
-          bodies%omega(:,i)=rigid_omega(bodies%orientation(:,i),momentum(:,i),principal(:,i))
-        end do
-        return
-      end if
+      if (levelset) return
       ! Exact broad phase: disjoint body bounds cannot have member contacts.
       ! This avoids repeating periodic-image arithmetic for every distant bead pair.
-      beads%owner_neighbors=.false.
-      do b=1,n
-        do c=b+1,n
-          call minimum_image(bodies,cfg%domain,b,c,separation,shift,key)
-          cutoff=shapes(shape_id(b))%bound*bodies%radius(b)+shapes(shape_id(c))%bound*bodies%radius(c)
-          beads%owner_neighbors(b,c)=sum(separation**2)<=cutoff**2
-          beads%owner_neighbors(c,b)=beads%owner_neighbors(b,c)
+      if (allocated(beads%owner_neighbors)) then
+        beads%owner_neighbors=.false.
+        do b=1,n
+          do c=b+1,n
+            call minimum_image(bodies,cfg%domain,b,c,separation,shift,key)
+            cutoff=shapes(shape_id(b))%bound*bodies%radius(b)+shapes(shape_id(c))%bound*bodies%radius(c)
+            beads%owner_neighbors(b,c)=sum(separation**2)<=cutoff**2
+            beads%owner_neighbors(c,b)=beads%owner_neighbors(b,c)
+          end do
         end do
-      end do
+      end if
+      workers=worker_count(n,128)
+      !$omp parallel do default(none) if(workers>1) num_threads(workers) schedule(static) &
+      !$omp& shared(n,bodies,beads,shape_id,shapes,first_bead,offset) private(r,h,a,k)
       do i=1,n
-        bodies%omega(:,i)=rigid_omega(bodies%orientation(:,i),momentum(:,i),principal(:,i))
         r=rotation_matrix(bodies%orientation(:,i))
         h=shape_id(i)
         do a=1,shapes(h)%n
@@ -469,20 +573,51 @@ contains
           offset(:,k)=matmul(r,shapes(h)%center(:,a))*bodies%radius(i)
           beads%position(:,k)=bodies%position(:,i)+offset(:,k)
           beads%image(:,k)=bodies%image(:,i)
-          beads%velocity(:,k)=bodies%velocity(:,i)+cross(bodies%omega(:,i),offset(:,k))
-          beads%omega(:,k)=bodies%omega(:,i)
         end do
       end do
+      !$omp end parallel do
       call wrap_particles(beads,cfg%domain,error)
-    end subroutine
+    end subroutine update_geometry
+
+    subroutine update_velocities()
+      if (levelset) then
+        call body_velocities()
+      else
+        call body_velocities(beads%velocity,beads%omega)
+      end if
+    end subroutine update_velocities
+
+    ! The predictor and corrector write bead velocities for the force law.
+    ! At the midpoint the same calculation fills the spring-history buffers.
+    subroutine body_velocities(velocity,omega)
+      real(dp), optional, intent(out) :: velocity(:,:),omega(:,:)
+      integer :: i,k,workers
+      workers=worker_count(n,128)
+      !$omp parallel do default(none) if(workers>1) num_threads(workers) schedule(static) &
+      !$omp& shared(n,bodies,momentum,principal,levelset,first_bead,velocity,omega,offset) private(k)
+      do i=1,n
+        bodies%omega(:,i)=rigid_omega(bodies%orientation(:,i),momentum(:,i),principal(:,i))
+        if (levelset) then
+          if (present(velocity)) velocity(:,i)=bodies%velocity(:,i)
+          if (present(omega)) omega(:,i)=bodies%omega(:,i)
+        else
+          do k=first_bead(i),first_bead(i+1)-1
+            velocity(:,k)=bodies%velocity(:,i)+cross(bodies%omega(:,i),offset(:,k))
+            omega(:,k)=bodies%omega(:,i)
+          end do
+        end if
+      end do
+      !$omp end parallel do
+    end subroutine body_velocities
+
     subroutine forces(dt,history_v,history_w,same_geometry)
       real(dp), intent(in) :: dt
       real(dp), optional, intent(in) :: history_v(:,:),history_w(:,:)
       logical, optional, intent(in) :: same_geometry
-      call update_proxies()
-      if (allocated(error)) return
+      integer :: i,k,workers
+      call update_velocities()
       if (levelset) then
-        call levelset_forces(bodies,lshapes,shape_id,cfg%domain,model,lset,patches,dt,error,history_v,history_w, &
+        call levelset_forces(bodies,lshapes,shape_id,contact_domain,model,lset,patches,dt,error,history_v,history_w, &
           same_geometry)
         if (allocated(error)) return
         do i=1,n
@@ -490,20 +625,22 @@ contains
         end do
         return
       end if
-      contact_domain=cfg%domain
-      contact_domain%gravity=0
-      call update_forces(beads,contact_domain,model,contacts,dt,error,history_v,history_w)
+      call update_forces(beads,contact_domain,model,contacts,dt,error,history_v,history_w,reuse_geometry=same_geometry)
       if (allocated(error)) return
+      if (wheel) call wheel_reaction(contact_domain%wheel, contacts)
+      ! One writer per body. Preserve the bead order in both sums.
+      workers=worker_count(n,128)
+      !$omp parallel do default(none) if(workers>1) num_threads(workers) schedule(static) &
+      !$omp& shared(n,bodies,beads,gravity_now,first_bead,offset) private(k)
       do i=1,n
         bodies%force(:,i)=bodies%mass(i)*gravity_now
         bodies%torque(:,i)=0
-        h=shape_id(i)
-        do a=1,shapes(h)%n
-          k=first_bead(i)+a-1
+        do k=first_bead(i),first_bead(i+1)-1
           bodies%force(:,i)=bodies%force(:,i)+beads%force(:,k)
           bodies%torque(:,i)=bodies%torque(:,i)+beads%torque(:,k)+cross(offset(:,k),beads%force(:,k))
         end do
       end do
+      !$omp end parallel do
     end subroutine
     subroutine kick(dt)
       real(dp), intent(in) :: dt

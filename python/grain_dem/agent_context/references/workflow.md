@@ -26,11 +26,29 @@ are based on the file's directory. Outside runops, create output subdirectories 
 | `deposition.pre_adhesion_kinetic_tolerance`, `pre_adhesion_force_tolerance` | Separate preparation gate in settle_then_adhere |
 | `vibration.amplitude`, `frequency_hz`, `start_time` | Box translation vector [m], frequency [Hz], start [s] |
 | `vibration.cycles`, `ramp_cycles` | Total cycles, quintic ramp cycles at each end; cycles ≥ 2*ramp_cycles |
+| `wheel.radius`, `width`, `center` | Rigid wheel rim [m]; width 0 spans the periodic y length; axis along y, travel along +x |
+| `wheel.speed`, `slip` or `angular_velocity` | Forward speed [m/s]; slip s gives omega = v/(R(1-s)), positive omega rolls forward |
+| `wheel.start_time`, `ramp_time` | Rest until start (counted from placement), then a linear ramp [s] |
+| `wheel.vertical`, `load`, `mass` | "fixed" height or "load": M z'' = Fz - load [N, kg]; load includes the weight |
+| `wheel.grousers`, `grouser_height`, `grouser_thickness`, `initial_angle` | Plate count, height and thickness [m], angle [rad] |
+| `wheel.friction`, `adhesion` | Wheel-sphere friction (default contact.friction); adhesion on/off |
+| `output.wheel_file`, `wheel_interval` | Wheel time series CSV and its row interval [steps] |
 | `checkpoint.file`, `interval`, `restart` | Native checkpoint path, step interval, input checkpoint |
 | `checkpoint.resume` | "off" (default) or "auto": a rerun continues from an existing `checkpoint.file` |
 
 Generation requires xy periodicity, a horizontal floor and downward gravity. Each periodic length must
 exceed four maximum radii (plus JKR separation margin). Vibration is unavailable in rain mode.
+`[wheel]` works with explicit positions of spheres, sphere clumps or level-set bodies. Omit deposition,
+vibration and tribocharging. Prepare the bed with the same shapes used for driving. Copy positions and
+orientations from particles.csv and rigid shape IDs from particles.csv.shapes.csv. Alternatively, restart
+a wheel-less checkpoint of identical physics with `[wheel]` added. The wheel clock starts at that step.
+Level-set grains use the measured mesh's signed-distance grid. Run them on one MPI rank with OpenMP.
+Check the solver's late-contact count and largest offset relative to the grain radius. When those
+affect wheel loads, compare a shorter surface-node spacing (`grain models levelset --spacing`) from
+the same initial input in a separate directory. A checkpoint binds the original shape files.
+To test a wider search for rim and grouser contacts alone, set `levelset_search_margin = 0.05`
+in `[wheel]`. It defaults to `levelset.search_margin` (0.02). Start each variant from the same
+wheel-less bed. A checkpoint with a wheel also binds the wheel's margin.
 Unknown keys and inconsistent model parameters are errors, diagnosed by the Fortran reader.
 
 The 30-sphere template uses R=35 µm, 240×240 µm, g=1.62 m/s², dt=1e-7 s,
@@ -42,7 +60,12 @@ This is a preparation experiment, not shaking an already adhesive bed.
 
 `particles.csv`: id,x,y,z,r,vx,vy,vz,wx,wy,wz,qw,qx,qy,qz. Orientations are unit quaternions.
 With `[tribocharging]` it also has charge_c,donor_sites,acceptor_sites (net charge in C).
-`contacts.csv`: particle pair or floor contact (`j=0`), periodic image, normal, overlap and force.
+`contacts.csv`: particle pair, floor contact (`j=0`) or wheel part (`j=-1` rim, `-1-k` grouser k),
+periodic image, normal, overlap and force.
+`wheel.csv`: wheel pose, velocity, spin, applied slip, force and torque on the wheel (instantaneous and
+interval means), contact count, rim bottom height and travel. Drawbar pull is `fx_mean_n` (forward
+positive); the driving torque is `-torque_y_mean_n_m`; sinkage = bed surface height - `rim_bottom_z_m`.
+Read it with `grain_dem.read_wheel`. Snapshots do not contain the wheel.
 `summary.json`: exact solver status, cumulative steps/time, particle/contact counts, energy split,
 force ratio and maximum overlap ratio. Diagnostics add the box displacement, velocity and acceleration.
 

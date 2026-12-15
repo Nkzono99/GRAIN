@@ -25,6 +25,8 @@ GRAIN のコードを変更する人向けの説明です。設計の背景は [
 | `grain_sphere_simulator`, `grain_clump_simulator` | 球 DEM と剛体の初期化、時間ループ、出力の制御 |
 | `grain_particles` | 粒子の状態量（allocatable な配列） |
 | `grain_domain`, `grain_walls` | 周期箱、最小像、wrap、床 |
+| `grain_levelset` | 実測形状の距離場、接触候補の探索、表面上の接点と力、車輪への反力 |
+| `grain_wheel` | 車輪（リムとグローサー）の形、指定した運動と荷重による上下動、反力 |
 | `grain_cells`, `grain_contacts` | セル法による接触探索と履歴の引き継ぎ |
 | `grain_contact_types`, `grain_clump_contacts` | 接点と接点一覧（CSR）の型、クランプ内の付着力配分 |
 | `grain_contact_law`, `grain_contact_force` | 接触力の計算式、接点ごとの評価と力・トルクの集計（MIT） |
@@ -69,6 +71,12 @@ make install INSTALL_PROFILE=generic PREFIX="$PWD/.venv"
 
 - debug の追加の検査には `--flag "-Wall -Wextra -Wimplicit-interface -fcheck=all -fbacktrace"` を使います。
 - `tools/check_cli.py` は Python の標準ライブラリだけで動き、一時ディレクトリで実際の実行ファイルを起動します。
+- 計算ノードでの実測形状と車輪の検査には、[距離場の作成](guide/levelset-bodies.md#形状ファイルを作る)の後で
+  `python tools/check_levelset.py .venv/bin/grain-sim work/apollo-levelset -v` を実行します。
+  24 形状を 2 姿勢、3 種の接触位置で比べるには、同じ形状ファイルを使って
+  `python validation/levelset-wheel/impacts.py work/apollo-levelset .venv/bin/grain-sim > work/impacts.csv`
+  を実行します。`-j N` で 1 スレッドの計算を最大 N 個同時に走らせます。
+  `--wheel-search-margin 0.05` は車輪の探索だけ、`--search-margin 0.05` は全体の探索の余白を変えます。
 - Python のテストが使う実行ファイルは `GRAIN_TEST_EXECUTABLE` で指定できます。
 - `tools/check_runops.py` は既存のディレクトリを使わないので、毎回新しい出力先を渡します。
 - 配布の検査は `python -m build --outdir build/package-dist` の後に `python tools/check_packaging.py build/package-dist` です。

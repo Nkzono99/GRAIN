@@ -20,7 +20,10 @@ contains
     integer, intent(in) :: work_items, items_per_worker
 
     workers = 1
-!$  if (work_items >= 2*items_per_worker) workers = min(omp_get_max_threads(), work_items/items_per_worker)
+    ! items_per_worker sets the threshold at which two workers pay off.
+    ! Use a stable team across phases of a step. Resizing it on every
+    ! change of contact count can repeatedly destroy and recreate threads.
+!$  if (work_items >= 2*items_per_worker) workers = min(omp_get_max_threads(), work_items)
   end function worker_count
 
   ! Split a contiguous row range at approximately equal amounts of estimated

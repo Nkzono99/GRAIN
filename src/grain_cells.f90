@@ -2,11 +2,15 @@
 module grain_cells
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use grain_kinds, only: dp, i64
+  use grain_contact_types, only: neighbor_list_t
   use grain_particles, only: particles_t
-  use grain_domain, only: domain_t
+  use grain_domain, only: domain_t, minimum_image
+  use grain_parallel, only: worker_count
   implicit none
   private
   public :: cells_t, build_cells, neighbor_cells, estimate_stencil_work
+  public :: refresh_neighbors, order_neighbors
+  integer, parameter :: pair_capacity = 12
 
   type :: cells_t
     integer :: count(3) = 1
@@ -14,14 +18,16 @@ module grain_cells
     integer, allocatable :: head(:), next(:), index(:, :)
   end type cells_t
 contains
-  subroutine build_cells(particles, domain, cells, error, extra_range)
+  subroutine build_cells(particles, domain, cells, error, extra_range, index_only)
     type(particles_t), intent(in) :: particles
     type(domain_t), intent(in) :: domain
     type(cells_t), intent(out) :: cells
     character(len=:), allocatable, intent(out) :: error
     real(dp), intent(in), optional :: extra_range
+    logical, intent(in), optional :: index_only
+    logical :: link_cells
     real(dp) :: cutoff, span(3), requested
-    integer :: n, budget, axis, i, cell
+    integer :: n, budget, axis, i, cell, workers
 
     n = size(particles%id)
     cutoff = 2.0_dp * maxval(particles%radius)
@@ -53,18 +59,166 @@ contains
     do axis = 1, 3
       if (domain%periodic(axis)) cells%width(axis) = span(axis)/real(cells%count(axis), dp)
     end do
-    allocate(cells%head(product(cells%count)), source=0)
-    allocate(cells%next(n), source=0)
+    ! With complete Verlet rows only the current cell coordinates are
+    ! needed for sorting. Avoid building the large ordered linked lists.
+    link_cells = .true.
+    if (present(index_only)) link_cells = .not. index_only
+    if (link_cells) then
+      allocate(cells%head(product(cells%count)), source=0)
+      allocate(cells%next(n))
+    end if
     allocate(cells%index(3, n))
+    workers = worker_count(n, 2048)
+    ! Store each particle's cell in next until the ordered link pass.
+    !$omp parallel do default(none) if(workers > 1) num_threads(workers) schedule(static) &
+    !$omp& shared(n, cells, particles, link_cells)
     do i = 1, n
       cells%index(:, i) = 1 + int((particles%position(:, i)-cells%origin) / cells%width)
       cells%index(:, i) = max(1, min(cells%count, cells%index(:, i)))
-      cell = flatten(cells%index(:, i), cells%count)
+      if (link_cells) cells%next(i) = flatten(cells%index(:, i), cells%count)
+    end do
+    !$omp end parallel do
+    if (.not. link_cells) return
+    do i = 1, n
+      cell = cells%next(i)
       ! Prepending in index order keeps each list in descending index order.
       cells%next(i) = cells%head(cell)
       cells%head(cell) = i
     end do
   end subroutine build_cells
+
+  ! A cached row is conservative while each sphere has moved at most
+  ! 0.45 skin on the periodic torus. Check the geometry and rigid ownership
+  ! as well, including after insertion, a radius change or a restart.
+  logical function reusable(p, domain, list) result(ok)
+    type(particles_t), intent(in) :: p
+    type(domain_t), intent(in) :: domain
+    type(neighbor_list_t), intent(in) :: list
+    integer :: i, axis, workers, n
+    real(dp) :: d(3)
+    logical :: moved
+
+    ok = .false.
+    if (.not. allocated(list%partner)) return
+    n = size(p%id)
+    if (size(list%partner,2) /= n) return
+    if (allocated(list%owner) .neqv. allocated(p%owner)) return
+    if (any(list%periodic .neqv. domain%periodic)) return
+    if (any(list%lengths /= domain%lengths)) return
+    workers = worker_count(n, 512)
+    moved = .false.
+    !$omp parallel do default(none) if(workers > 1) num_threads(workers) schedule(static) &
+    !$omp& shared(p, domain, list, n) private(d, axis) reduction(.or.:moved)
+    do i = 1, n
+      if (allocated(p%owner)) then
+        if (list%owner(i) /= p%owner(i)) moved = .true.
+      end if
+      if (p%radius(i) /= list%radius(i)) moved = .true.
+      d = abs(p%position(:,i)-list%position(:,i))
+      do axis = 1, 3
+        if (domain%periodic(axis)) d(axis) = min(d(axis), domain%lengths(axis)-d(axis))
+      end do
+      if (sum(d*d) > (0.45_dp*list%skin)**2) moved = .true.
+    end do
+    !$omp end parallel do
+    ok = .not. moved
+  end function
+
+  subroutine refresh_neighbors(p, domain, list, error)
+    type(particles_t), intent(in) :: p
+    type(domain_t), intent(in) :: domain
+    type(neighbor_list_t), intent(inout) :: list
+    character(len=:), allocatable, intent(out) :: error
+    type(cells_t) :: wide
+    integer :: n, i, j, cell, nearby(27), ncell, shift(3), count, workers
+    integer(i64) :: key(3)
+    real(dp) :: d(3), cutoff
+    logical :: complete, same_owner
+
+    if (reusable(p, domain, list)) return
+    n = size(p%id)
+    list%skin = 0.25_dp*maxval(p%radius)
+    call build_cells(p, domain, wide, error, list%skin)
+    if (allocated(error)) return
+    if (allocated(list%partner)) then
+      if (size(list%partner,2) /= n) deallocate(list%partner)
+    end if
+    if (.not. allocated(list%partner)) allocate(list%partner(0:pair_capacity,n))
+    if (allocated(p%owner)) then
+      list%owner = p%owner
+    else if (allocated(list%owner)) then
+      deallocate(list%owner)
+    end if
+    list%position = p%position
+    list%radius = p%radius
+    list%lengths = domain%lengths
+    list%periodic = domain%periodic
+    workers = worker_count(n, 512)
+    complete = .true.
+    !$omp parallel do default(none) if(workers > 1) num_threads(workers) schedule(dynamic,128) &
+    !$omp& shared(p, list, domain, wide, n) reduction(.and.:complete) &
+    !$omp& private(j, shift, key, d, cutoff, cell, nearby, ncell, count, same_owner)
+    do i = 1, n
+      count = 0
+      call neighbor_cells(wide, domain, i, nearby, ncell)
+      stencil: do cell = 1, ncell
+        j = wide%head(nearby(cell))
+        do while (j > i)
+          same_owner = .false.
+          if (allocated(p%owner)) same_owner = p%owner(i) == p%owner(j)
+          if (.not. same_owner) then
+            call minimum_image(p, domain, i, j, d, shift, key)
+            cutoff = p%radius(i)+p%radius(j)+list%skin
+            if (sum(d*d) <= cutoff**2) then
+              if (count == pair_capacity) then
+                ! Bound memory for polydisperse and crowded beds. This row
+                ! will search the normal cells, never a truncated list.
+                complete = .false.
+                count = -1
+                exit stencil
+              end if
+              count = count+1
+              list%partner(count,i) = j
+            end if
+          end if
+          j = wide%next(j)
+        end do
+      end do stencil
+      list%partner(0,i) = count
+    end do
+    !$omp end parallel do
+    list%complete = complete
+  end subroutine refresh_neighbors
+
+  ! Match neighbor_cells in the CURRENT unpadded cells, including at a
+  ! periodic seam. x runs fastest, then y then z. Within a cell j decreases.
+  pure subroutine order_neighbors(cells, domain, i, partners, n)
+    type(cells_t), intent(in) :: cells
+    type(domain_t), intent(in) :: domain
+    integer, intent(in) :: i, n
+    integer, intent(inout) :: partners(:)
+    integer :: start(3), d(3), rank(pair_capacity), slot, k, r, j
+
+    if (n < 2) return
+    start = cells%index(:,i)-1
+    where (start == 0) start = merge(cells%count, 1, domain%periodic)
+    do k = 1, n
+      j = partners(k)
+      d = cells%index(:,j)-start
+      where (d < 0) d = d+cells%count
+      r = d(1)+3*d(2)+9*d(3)
+      slot = k
+      do while (slot > 1)
+        if (rank(slot-1) < r) exit
+        if (rank(slot-1) == r .and. partners(slot-1) > j) exit
+        rank(slot) = rank(slot-1)
+        partners(slot) = partners(slot-1)
+        slot = slot-1
+      end do
+      rank(slot) = r
+      partners(slot) = j
+    end do
+  end subroutine order_neighbors
 
   subroutine neighbor_cells(cells, domain, particle, neighbors, n)
     type(cells_t), intent(in) :: cells

@@ -74,6 +74,7 @@ adapter は出力先を run の `work/` に揃えます（TOML には `../work/.
 | `work/particles.csv`, `contacts.csv`, `summary.json`, `diagnostics.csv` | 最終状態と診断 |
 | `work/checkpoint.bin` | 再開用 |
 | `work/snapshots/snapshot-*.bin` | snapshot を設定したときだけ |
+| `work/wheel.csv` | `[wheel]` があるときだけ |
 
 出力名は adapter が管理し、出力間隔や物理条件は TOML で決めます。
 

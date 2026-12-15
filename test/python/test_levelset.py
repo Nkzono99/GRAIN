@@ -51,6 +51,39 @@ class LevelSetFiles(unittest.TestCase):
         d = levelset.point_triangle_distance(p, *(np.repeat(t[None], len(p), 0) for t in (a, b, c)))
         np.testing.assert_allclose(d, [0.5, math.sqrt(2), 2.0, math.sqrt(2) / 2])
 
+    def test_surface_nodes_keep_the_first_sample_in_draw_order(self):
+        v, f = box(2.0, 1.0, 0.5)
+        # The box has 87,500 samples spanning two blocks. A second box
+        # far away in all three directions exercises the sparse fallback.
+        for vertices, faces in ((v, f), (np.vstack((v, v + 1e6)), np.vstack((f, f + len(v))))):
+            spacing, seed = 0.04, 97
+            actual, surface_area = levelset.surface_nodes(vertices, faces, spacing, seed)
+            a, b, c = (vertices[faces[:, j]] for j in range(3))
+            areas = np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2
+            self.assertEqual(surface_area, areas.sum())
+            rng = np.random.default_rng(seed)
+            n = math.ceil(20 * surface_area / spacing**2)
+            t = rng.choice(len(faces), size=n, p=areas / surface_area)
+            s, r = np.sqrt(rng.random(n)), rng.random(n)
+            points = (1 - s)[:, None] * a[t] + (s * (1 - r))[:, None] * b[t] + (s * r)[:, None] * c[t]
+            _, first = np.unique(np.floor(points / spacing), axis=0, return_index=True)
+            np.testing.assert_array_equal(actual, points[np.sort(first)])
+
+    @unittest.skipUnless(HAVE_SCIPY, "building needs scipy")
+    def test_distance_chunks_and_small_mesh(self):
+        v, f = box(2.0, 1.0, 0.5)
+        points = np.random.default_rng(917).uniform(-1.5, 1.5, size=(317, 3))
+        gap = np.abs(points) - [1.0, 0.5, 0.25]
+        expected = np.linalg.norm(np.maximum(gap, 0), axis=1) - np.minimum(gap.max(axis=1), 0)
+        d = levelset.unsigned_distance(v, f, points, k=len(f), chunk=31)
+        np.testing.assert_allclose(d, expected, atol=1e-14)
+        np.testing.assert_array_equal(d, levelset.unsigned_distance(v, f, points, k=24))
+        # A one-triangle query has a 1-D cKDTree result, even at the
+        # default k when the mesh itself contains just one triangle.
+        one = levelset.unsigned_distance(v, f[:1], points, chunk=43)
+        triangle = [np.repeat(v[i][None], len(points), axis=0) for i in f[0]]
+        np.testing.assert_array_equal(one, levelset.point_triangle_distance(points, *triangle))
+
     @unittest.skipUnless(HAVE_SCIPY, "building needs scipy")
     def test_build_box(self):
         v, f = box(2.0, 1.0, 0.5)
@@ -59,8 +92,13 @@ class LevelSetFiles(unittest.TestCase):
         phi, origin, pitch = shape["phi"], shape["origin"], shape["pitch"]
         centre = tuple(int(round(-origin[k] / pitch)) for k in range(3))
         self.assertAlmostEqual(float(phi[centre]), -0.25, delta=1e-6)
-        corner = (0, 0, 0)       # grid corner: outside, nearest the box corner
-        self.assertGreater(float(phi[corner]), 0)
+        # Different extents distinguish the x-fastest output order from
+        # the in-memory order of the xyz component grid.
+        for axis in range(3):
+            site = list(centre)
+            site[axis] = 0
+            self.assertAlmostEqual(float(phi[tuple(site)]), 0.1, delta=1e-6)
+        self.assertAlmostEqual(float(phi[0, 0, 0]), math.sqrt(3) * 0.1, delta=1e-6)
         nodes = shape["nodes"]
         self.assertTrue(np.all(np.max(np.abs(nodes) / [1.0, 0.5, 0.25], axis=1) > 1 - 1e-9))
         with self.assertRaises(ValueError):

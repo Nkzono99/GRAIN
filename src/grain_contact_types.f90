@@ -27,11 +27,25 @@ module grain_contact_types
     real(dp) :: area = 0.0_dp, area_charged = 0.0_dp
   end type contact_t
 
+  ! Scratch data for contact search, never part of a checkpoint. A column
+  ! stores partners j > i in (1:count,i), with (0,i) the count or -1 for
+  ! a crowded row that must use the full stencil.
+  type, public :: neighbor_list_t
+    real(dp), allocatable :: position(:,:), radius(:)
+    integer, allocatable :: owner(:), partner(:,:)
+    real(dp) :: lengths(3), skin
+    logical :: periodic(3), complete
+  end type
+
   type :: contacts_t
     integer :: n = 0
     integer, allocatable :: row(:)      ! CSR: row(i):row(i+1)-1 owns i's contacts
     type(contact_t), allocatable :: item(:)
     logical :: history_distributed = .false.    ! MDR evaluation history lives on the contact's owner rank
+    type(neighbor_list_t), allocatable :: neighbors
+    ! Reaction from the most recent call to update_forces.
+    real(dp) :: wheel_force(3) = 0, wheel_torque(3) = 0
+    integer :: wheel_contacts = 0
   end type contacts_t
 contains
   pure subroutine current_geometry_as_previous(contact)

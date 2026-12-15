@@ -117,6 +117,8 @@ tssrun -p <queue> -t 0:15:00 --rsc p=1:t=1:c=1 \
 - 静止の判定で回転の運動エネルギーを除く選択肢（`deposition.kinetic_scope`）。作成時点で文書化されていないため。
 - 30 球・3 seed の振動の比較（`validation/vibration30/`）。結果が確定していないため。
 - 入出力の形式、CSV・snapshot・checkpoint のレイアウト。`docs/reference/input.md` と `docs/reference/output.md` を参照してください。
+- 層の上を走らせる剛体の車輪（`src/grain_wheel.f90`、2026-12-11 追加）。原稿の作成より後の機能のため。
+  式は `docs/reference/models.md` の「車輪」にあります。
 
 実装を変更したときは、上の表の対応する章を確認してください。
 

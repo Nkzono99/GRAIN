@@ -11,13 +11,16 @@ module grain_checkpoint
   use grain_levelset, only: patches_t
   use grain_deposition, only: deposition_state_t
   use grain_mpi, only: mpi_rank
+  use grain_wheel, only: wheel_t, wheel_parts
   implicit none
   private
   public :: write_checkpoint, write_distributed_checkpoint, read_checkpoint, write_snapshot
   public :: write_rigid_checkpoint, read_rigid_checkpoint, checkpoint_shape_identity
+  public :: checkpoint_signature_length
   character(len=12), parameter :: magic = 'PEM3DCK0004'
   character(len=12), parameter :: rigid_magic = 'GRAINRCK0001'
   character(len=8), parameter :: charge_magic = 'TRIBO001'
+  character(len=8), parameter :: wheel_magic = 'WHEEL001'
   interface
     function rename_file(old,new) bind(C,name='rename') result(stat)
       import c_char,c_int
@@ -26,8 +29,28 @@ module grain_checkpoint
     end function
   end interface
 contains
+  ! A hint for selecting the pre-digest comparison on restart. The actual
+  ! reader still checks the marker, length and every byte of the signature.
+  integer function checkpoint_signature_length(path) result(length)
+    character(len=*), intent(in) :: path
+    character(len=len(magic)) :: marker
+    integer :: unit, stat, n
+    integer(i64) :: bytes, pos
+
+    length = 0
+    open(newunit=unit, file=path, status='old', action='read', access='stream', form='unformatted', iostat=stat)
+    if (stat /= 0) return
+    read(unit,iostat=stat) marker,n
+    if (stat == 0) inquire(unit=unit,size=bytes,pos=pos,iostat=stat)
+    close(unit)
+    if (stat /= 0) return
+    if (marker /= magic .and. marker /= rigid_magic) return
+    if (n > 0 .and. n <= bytes-pos+1) length = n
+  end function checkpoint_signature_length
+
   ! All ranks call this entry point. The file codec only sees the complete state on rank 0.
-  subroutine write_distributed_checkpoint(path, signature, step, particles, contacts, state, error, floor_charge)
+  subroutine write_distributed_checkpoint(path, signature, step, particles, contacts, state, error, floor_charge, &
+      wheel, wheel_signature)
     character(len=*), intent(in) :: path, signature
     integer(i64), intent(in) :: step
     type(particles_t), intent(in) :: particles
@@ -35,16 +58,19 @@ contains
     type(deposition_state_t), intent(in) :: state
     character(len=:), allocatable, intent(out) :: error
     real(dp), intent(in), optional :: floor_charge
+    type(wheel_t), intent(in), optional :: wheel
+    character(len=*), intent(in), optional :: wheel_signature
 
     call gather_checkpoint_history(contacts)
     if (mpi_rank /= 0) return
-    call write_checkpoint(path, signature, step, particles, contacts, state, error, floor_charge)
+    call write_checkpoint(path, signature, step, particles, contacts, state, error, floor_charge, wheel, wheel_signature)
     if (contacts%history_distributed) call discard_remote_springs(contacts)
   end subroutine write_distributed_checkpoint
 
   ! floor_charge is passed exactly when [tribocharging] is active; the charge
-  ! block is then appended after the contacts. Files without it are unchanged.
-  subroutine write_checkpoint(path,signature,step,p,c,state,error,floor_charge)
+  ! block is then appended after the contacts. wheel and wheel_signature (the
+  ! [wheel] settings) append the wheel block last. Files without them are unchanged.
+  subroutine write_checkpoint(path,signature,step,p,c,state,error,floor_charge,wheel,wheel_signature)
     character(len=*), intent(in) :: path,signature
     integer(i64), intent(in) :: step
     type(particles_t), intent(in) :: p
@@ -52,6 +78,8 @@ contains
     type(deposition_state_t), intent(in) :: state
     character(len=:), allocatable, intent(out) :: error
     real(dp), intent(in), optional :: floor_charge
+    type(wheel_t), intent(in), optional :: wheel
+    character(len=*), intent(in), optional :: wheel_signature
     integer :: unit,stat,n,k
     integer, allocatable :: row(:)
     character(len=512) :: message
@@ -84,10 +112,81 @@ contains
         if (stat == 0 .and. c%n > 0) write(unit,iostat=stat,iomsg=message) c%item(:c%n)%area_charged
       end if
     end if
+    if (stat == 0 .and. present(wheel) .and. present(wheel_signature)) &
+      call write_wheel_block(unit,wheel,wheel_signature,stat,message)
     call finish_checkpoint(unit,path,stat,message,error)
   end subroutine
 
-  subroutine read_checkpoint(path,signature,max_particles,step,p,c,state,error,floor_charge)
+  ! The wheel block closes a checkpoint: the [wheel] settings and the wheel state.
+  subroutine write_wheel_block(unit,wheel,wheel_signature,stat,message)
+    integer, intent(in) :: unit
+    type(wheel_t), intent(in) :: wheel
+    character(len=*), intent(in) :: wheel_signature
+    integer, intent(out) :: stat
+    character(len=*), intent(inout) :: message
+
+    write(unit,iostat=stat,iomsg=message) wheel_magic,len(wheel_signature),wheel_signature, &
+      wheel%step,wheel%turns,wheel%center,wheel%angle,wheel%velocity,wheel%spin,wheel%force,wheel%torque, &
+      wheel%contacts,wheel%force_sum,wheel%torque_sum,wheel%samples
+  end subroutine write_wheel_block
+
+  ! Read an optional wheel block before the checksum. found: the file had one
+  ! and it matches wheel_signature. A block without a configured wheel, or with
+  ! other settings, sets error; a malformed block sets stat.
+  subroutine read_wheel_block(unit,bytes,wheel,wheel_signature,found,stat,error)
+    integer, intent(in) :: unit
+    integer(i64), intent(in) :: bytes
+    type(wheel_t), intent(inout), optional :: wheel
+    character(len=*), intent(in), optional :: wheel_signature
+    logical, intent(out) :: found
+    integer, intent(out) :: stat
+    character(len=:), allocatable, intent(inout) :: error
+    character(len=len(wheel_magic)) :: wheel_marker
+    character(len=:), allocatable :: saved_wheel
+    integer(i64) :: position
+    integer :: length
+
+    found = .false.
+    stat = 0
+    inquire(unit=unit,pos=position)
+    if (position >= bytes-7) return
+    stat = 1
+    read(unit,iostat=stat) wheel_marker
+    if (stat /= 0) return
+    stat = 1
+    if (wheel_marker /= wheel_magic) return
+    if (.not. present(wheel) .or. .not. present(wheel_signature)) then
+      error = 'The checkpoint contains a wheel; continue it with the same [wheel] section.'
+      return
+    end if
+    read(unit,iostat=stat) length
+    if (stat /= 0) return
+    stat = 1
+    if (length < 0) return
+    if (length /= len(wheel_signature)) then
+      error = 'Restart [wheel] settings differ from the checkpoint.'
+      return
+    end if
+    allocate(character(len=length) :: saved_wheel)
+    read(unit,iostat=stat) saved_wheel,wheel%step,wheel%turns,wheel%center,wheel%angle,wheel%velocity, &
+      wheel%spin,wheel%force,wheel%torque,wheel%contacts,wheel%force_sum,wheel%torque_sum,wheel%samples
+    if (stat /= 0) return
+    stat = 1
+    if (saved_wheel /= wheel_signature) then
+      error = 'Restart [wheel] settings differ from the checkpoint.'
+      return
+    end if
+    if (wheel%step < 0 .or. wheel%samples < 0 .or. wheel%contacts < 0 .or. &
+        any(.not. ieee_is_finite([wheel%center,wheel%angle,wheel%velocity,wheel%spin,wheel%force, &
+        wheel%torque,wheel%force_sum,wheel%torque_sum]))) return
+    stat = 0
+    found = .true.
+  end subroutine read_wheel_block
+
+  ! With wheel (and its wheel_signature), a wheel block restores the wheel state
+  ! and its contacts (j < 0); without one the wheel is new (wheel_found false).
+  subroutine read_checkpoint(path,signature,max_particles,step,p,c,state,error,floor_charge, &
+      wheel,wheel_signature,wheel_found)
     character(len=*), intent(in) :: path,signature
     integer, intent(in) :: max_particles
     integer(i64), intent(out) :: step
@@ -96,13 +195,17 @@ contains
     type(deposition_state_t), intent(out) :: state
     character(len=:), allocatable, intent(out) :: error
     real(dp), intent(out), optional :: floor_charge
+    type(wheel_t), intent(inout), optional :: wheel
+    character(len=*), intent(in), optional :: wheel_signature
+    logical, intent(out), optional :: wheel_found
     character(len=12) :: marker
     character(len=len(charge_magic)) :: charge_marker
     real(dp), allocatable :: area_charged(:)
     character(len=:), allocatable :: saved_signature
     character(len=512) :: message
-    integer :: unit,stat,n,length,k,i,j
+    integer :: unit,stat,n,length,k,i,j,lowest
     integer(i64) :: bytes,checksum,expected,position
+    logical :: found
     open(newunit=unit,file=path,status='old',access='stream',form='unformatted',action='read',iostat=stat,iomsg=message)
     if (stat /= 0) then
       error = 'Cannot open restart '//path//': '//trim(message)
@@ -152,6 +255,11 @@ contains
             any(.not. (area_charged >= 0))) exit
         if (c%n > 0) c%item(:c%n)%area_charged = area_charged
       end if
+      call read_wheel_block(unit,bytes,wheel,wheel_signature,found,stat,error)
+      if (stat /= 0) exit
+      lowest = 0
+      if (found) lowest = -wheel_parts(wheel)
+      if (present(wheel_found)) wheel_found = found
       inquire(unit=unit,pos=position)
       if (position /= bytes-7) exit
       if (.not. valid_particle_data(p)) exit
@@ -164,7 +272,7 @@ contains
         end if
         do k=c%row(i),c%row(i+1)-1
           j = c%item(k)%j
-          if (c%item(k)%i /= i .or. j < 0 .or. j > n .or. (j /= 0 .and. j <= i)) then
+          if (c%item(k)%i /= i .or. j < lowest .or. j > n .or. (j > 0 .and. j <= i)) then
             error = 'Invalid contact indices in checkpoint.'
             exit
           end if
@@ -194,7 +302,8 @@ contains
 
   ! Rigid checkpoints share the particle and contact codecs with spheres.
   ! Their contact rows index beads for clumps and bodies for level-set patches.
-  subroutine write_rigid_checkpoint(path,signature,step,p,momentum,state,shapes,rows,c,error,patches)
+  subroutine write_rigid_checkpoint(path,signature,step,p,momentum,state,shapes,rows,c,error,patches, &
+      wheel,wheel_signature)
     character(len=*), intent(in) :: path,signature
     integer(i64), intent(in) :: step,shapes(:,:)
     type(particles_t), intent(in) :: p
@@ -204,6 +313,8 @@ contains
     type(contacts_t), intent(in) :: c
     character(len=:), allocatable, intent(out) :: error
     type(patches_t), optional, intent(in) :: patches
+    type(wheel_t), intent(in), optional :: wheel
+    character(len=*), intent(in), optional :: wheel_signature
     integer :: unit,stat,n
     character(len=512) :: message
 
@@ -229,10 +340,14 @@ contains
         call write_rigid_contacts(unit,rows,c%n,c%row,c%item,stat)
       end if
     end if
+    if (stat == 0 .and. present(wheel) .and. present(wheel_signature)) &
+      call write_wheel_block(unit,wheel,wheel_signature,stat,message)
     call finish_checkpoint(unit,path,stat,message,error)
   end subroutine write_rigid_checkpoint
 
-  subroutine read_rigid_checkpoint(path,signature,members,step,p,momentum,state,shapes,c,error,patches)
+  ! wheel, wheel_signature and wheel_found as for read_checkpoint (beads or patches with j < 0).
+  subroutine read_rigid_checkpoint(path,signature,members,step,p,momentum,state,shapes,c,error,patches, &
+      wheel,wheel_signature,wheel_found)
     character(len=*), intent(in) :: path,signature
     integer, intent(in) :: members(:)
     integer(i64), intent(in) :: shapes(:,:)
@@ -243,10 +358,14 @@ contains
     type(contacts_t), intent(out) :: c
     character(len=:), allocatable, intent(out) :: error
     type(patches_t), optional, intent(out) :: patches
+    type(wheel_t), intent(inout), optional :: wheel
+    character(len=*), intent(in), optional :: wheel_signature
+    logical, intent(out), optional :: wheel_found
     character(len=len(signature)) :: saved_signature
     character(len=12) :: marker
     integer(i64) :: saved_shapes(size(shapes,1),size(shapes,2)), bytes, checksum, expected, position, rows
-    integer :: unit,stat,length,n,kind,i,k
+    integer :: unit,stat,length,n,kind,i,k,lowest
+    logical :: found
     character(len=512) :: message
 
     open(newunit=unit,file=path,status='old',access='stream',form='unformatted',action='read',iostat=stat,iomsg=message)
@@ -294,8 +413,11 @@ contains
       if (stat /= 0) exit
       if (any(.not. ieee_is_finite(momentum))) exit
 
+      ! Wheel parts are partners j < 0, checked against the block read next.
+      lowest = 0
+      if (present(wheel)) lowest = -wheel_parts(wheel)
       if (present(patches)) then
-        call read_rigid_contacts(unit,int(rows),bytes,patches%n,patches%row,patches%item,stat)
+        call read_rigid_contacts(unit,int(rows),bytes,patches%n,patches%row,patches%item,stat,lowest)
         if (stat /= 0) exit
         read(unit,iostat=stat) patches%max_overlap,patches%late,patches%off_grid,patches%max_offset
         if (stat /= 0) exit
@@ -306,9 +428,21 @@ contains
         if (any(.not. ieee_is_finite(patches%point)) .or. any(.not. ieee_is_finite(patches%lever_j)) .or. &
             any(.not. ieee_is_finite(patches%anchor)) .or. any(.not. ieee_is_finite(patches%offset))) exit
       else
-        call read_rigid_contacts(unit,int(rows),bytes,c%n,c%row,c%item,stat)
+        call read_rigid_contacts(unit,int(rows),bytes,c%n,c%row,c%item,stat,lowest)
         if (stat /= 0) exit
       end if
+      call read_wheel_block(unit,bytes,wheel,wheel_signature,found,stat,error)
+      if (stat /= 0) exit
+      if (.not. found) then
+        if (present(patches)) then
+          if (patches%n > 0) then
+            if (any(patches%item(:patches%n)%j < 0)) exit
+          end if
+        else if (c%n > 0) then
+          if (any(c%item(:c%n)%j < 0)) exit
+        end if
+      end if
+      if (present(wheel_found)) wheel_found = found
       inquire(unit=unit,pos=position)
       if (position /= bytes-7) exit
       close(unit)
@@ -337,13 +471,15 @@ contains
     end do
   end subroutine write_rigid_contacts
 
-  subroutine read_rigid_contacts(unit,rows,bytes,n,row,item,stat)
+  ! lowest: the smallest partner index allowed (0: floor; -parts with a wheel).
+  subroutine read_rigid_contacts(unit,rows,bytes,n,row,item,stat,lowest)
     integer, intent(in) :: unit,rows
     integer(i64), intent(in) :: bytes
     integer, intent(out) :: n,stat
     integer, allocatable, intent(out) :: row(:)
     type(contact_t), allocatable, intent(out) :: item(:)
-    integer :: i,j,k
+    integer, intent(in), optional :: lowest
+    integer :: i,j,k,smallest
 
     read(unit,iostat=stat) n
     if (stat /= 0) return
@@ -352,6 +488,8 @@ contains
       stat = 1
       return
     end if
+    smallest = 0
+    if (present(lowest)) smallest = lowest
     allocate(row(rows+1),item(n))
     read(unit,iostat=stat) row
     if (stat /= 0) return
@@ -366,7 +504,7 @@ contains
         read(unit,iostat=stat) item(k)%adhesion_scale,item(k)%area
         if (stat /= 0) return
         j = item(k)%j
-        if (item(k)%i /= i .or. j < 0 .or. j > rows .or. (j /= 0 .and. j <= i)) then
+        if (item(k)%i /= i .or. j < smallest .or. j > rows .or. (j > 0 .and. j <= i)) then
           stat = 1
           return
         end if
@@ -474,10 +612,14 @@ contains
       count = int(min(int(size(buffer),i64),bytes-position+1))
       read(unit,pos=position,iostat=stat) buffer(:count)
       if (stat /= 0) return
+      ! Adler-32 is additive modulo 65521. Reduce once per block instead
+      ! of twice per byte. With 8192 bytes even the bound for b is < 2**35.
       do k=1,count
-        a = modulo(a+iand(int(buffer(k),i64),255_i64),65521_i64)
-        b = modulo(b+a,65521_i64)
+        a = a+iand(int(buffer(k),i64),255_i64)
+        b = b+a
       end do
+      a = modulo(a,65521_i64)
+      b = modulo(b,65521_i64)
       position = position+count
     end do
     checksum = b*65536+a

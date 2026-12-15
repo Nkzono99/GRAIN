@@ -77,38 +77,43 @@ def mass_properties(vertices, faces):
 
 def point_triangle_distance(p, a, b, c):
     """Exact distance from points p (n, 3) to triangles (a, b, c) (n, 3) each (Ericson, closest point)."""
+    return _triangle_distances(*(np.ascontiguousarray(q.T) for q in (p, a, b, c)))
+
+
+def _triangle_distances(p, a, b, c):
+    # One contiguous vector per coordinate for long batches.
     ab, ac, ap = b - a, c - a, p - a
-    d1, d2 = np.einsum("ij,ij->i", ab, ap), np.einsum("ij,ij->i", ac, ap)
+    d1, d2 = np.einsum("ij,ij->j", ab, ap), np.einsum("ij,ij->j", ac, ap)
     bp = p - b
-    d3, d4 = np.einsum("ij,ij->i", ab, bp), np.einsum("ij,ij->i", ac, bp)
+    d3, d4 = np.einsum("ij,ij->j", ab, bp), np.einsum("ij,ij->j", ac, bp)
     cp = p - c
-    d5, d6 = np.einsum("ij,ij->i", ab, cp), np.einsum("ij,ij->i", ac, cp)
+    d5, d6 = np.einsum("ij,ij->j", ab, cp), np.einsum("ij,ij->j", ac, cp)
     vc = d1 * d4 - d3 * d2
     vb = d5 * d2 - d1 * d6
     va = d3 * d6 - d5 * d4
     tiny = 1e-300
-    out = np.empty_like(p)
-    done = np.zeros(len(p), bool)
-
-    def put(mask, q):
-        m = mask & ~done
-        out[m] = q[m]
-        done[m] = True
-
-    put((d1 <= 0) & (d2 <= 0), a)
-    put((d3 >= 0) & (d4 <= d3), b)
-    v = d1 / np.where(np.abs(d1 - d3) > tiny, d1 - d3, tiny)
-    put((vc <= 0) & (d1 >= 0) & (d3 <= 0), a + v[:, None] * ab)
-    put((d6 >= 0) & (d5 <= d6), c)
-    w = d2 / np.where(np.abs(d2 - d6) > tiny, d2 - d6, tiny)
-    put((vb <= 0) & (d2 >= 0) & (d6 <= 0), a + w[:, None] * ac)
-    w = (d4 - d3) / np.where(np.abs((d4 - d3) + (d5 - d6)) > tiny, (d4 - d3) + (d5 - d6), tiny)
-    put((va <= 0) & ((d4 - d3) >= 0) & ((d5 - d6) >= 0), b + w[:, None] * (c - b))
+    # Start with the face projection. Apply the edge and vertex cases in
+    # reverse priority so that shared boundaries keep Ericson's first match.
+    # copyto writes the columns in place without two masked gathers per region.
     denom = va + vb + vc
     denom = np.where(np.abs(denom) > tiny, denom, tiny)
     v, w = vb / denom, vc / denom
-    put(np.ones(len(p), bool), a + v[:, None] * ab + w[:, None] * ac)
-    return np.linalg.norm(p - out, axis=1)
+    out = a + v * ab + w * ac
+
+    def put(mask, q):
+        np.copyto(out, q, where=mask)
+
+    bc = (d4 - d3) + (d5 - d6)
+    w = (d4 - d3) / np.where(np.abs(bc) > tiny, bc, tiny)
+    put((va <= 0) & ((d4 - d3) >= 0) & ((d5 - d6) >= 0), b + w * (c - b))
+    w = d2 / np.where(np.abs(d2 - d6) > tiny, d2 - d6, tiny)
+    put((vb <= 0) & (d2 >= 0) & (d6 <= 0), a + w * ac)
+    put((d6 >= 0) & (d5 <= d6), c)
+    v = d1 / np.where(np.abs(d1 - d3) > tiny, d1 - d3, tiny)
+    put((vc <= 0) & (d1 >= 0) & (d3 <= 0), a + v * ab)
+    put((d3 >= 0) & (d4 <= d3), b)
+    put((d1 <= 0) & (d2 <= 0), a)
+    return np.linalg.norm(p - out, axis=0)
 
 
 def inside_grid(vertices, faces, origin, pitch, shape):
@@ -144,24 +149,43 @@ def inside_grid(vertices, faces, origin, pitch, shape):
             z = u * a[t, 2] + v * b[t, 2] + w * c[t, 2]
             k = np.clip(np.ceil((z - origin[2]) / pitch).astype(int), 0, nz)
             np.add.at(count, (ci[hit], cj[hit], k[hit]), 1)
-    return (np.cumsum(count, axis=2)[:, :, :nz] % 2) == 1
+    np.cumsum(count, axis=2, dtype=np.int32, out=count)
+    np.bitwise_and(count, 1, out=count)
+    return count[:, :, :nz].astype(bool)
 
 
-def unsigned_distance(vertices, faces, points, k=8, chunk=200000):
+def unsigned_distance(vertices, faces, points, k=8, chunk=8192):
     """Distance from points to the mesh, exact against the k triangles with the nearest centroids."""
+    out = np.empty(len(points))
+    _mesh_query(vertices, faces, k)(points, out, chunk)
+    return out
+
+
+def _mesh_query(vertices, faces, k):
+    """Build one triangle index for all chunks or grid planes."""
     from scipy.spatial import cKDTree
     a, b, c = (vertices[faces[:, j]] for j in range(3))
+    k = min(k, len(faces))
+    if k < 1:
+        raise ValueError("distance evaluation needs at least one triangle")
     tree = cKDTree((a + b + c) / 3)
-    out = np.empty(len(points))
-    for s in range(0, len(points), chunk):
-        p = points[s:s + chunk]
-        _, idx = tree.query(p, k=k)
-        best = np.full(len(p), np.inf)
-        for j in range(k):
-            t = idx[:, j]
-            best = np.minimum(best, point_triangle_distance(p, a[t], b[t], c[t]))
-        out[s:s + chunk] = best
-    return out
+    a, b, c = (np.ascontiguousarray(v.T) for v in (a, b, c))
+
+    def query(points, out, chunk=8192):
+        for s in range(0, len(points), chunk):
+            p = points[s:s + chunk]
+            _, idx = tree.query(p, k=k)
+            if k == 1:
+                idx = idx[:, None]
+            best = np.full(len(p), np.inf)
+            p = np.ascontiguousarray(p.T)
+            for j in range(k):
+                t = idx[:, j]
+                d = _triangle_distances(p, a.take(t, axis=1), b.take(t, axis=1), c.take(t, axis=1))
+                best = np.minimum(best, d)
+            out[s:s + chunk] = best
+
+    return query
 
 
 def surface_nodes(vertices, faces, spacing, seed=0):
@@ -171,12 +195,33 @@ def surface_nodes(vertices, faces, spacing, seed=0):
     rng = np.random.default_rng(seed)
     n = int(math.ceil(20 * area.sum() / spacing ** 2))
     t = rng.choice(len(faces), size=n, p=area / area.sum())
-    r1, r2 = rng.random(n), rng.random(n)
-    s = np.sqrt(r1)
-    p = (1 - s)[:, None] * a[t] + (s * (1 - r2))[:, None] * b[t] + (s * r2)[:, None] * c[t]
-    cell = np.floor(p / spacing).astype(np.int64)
-    _, first = np.unique(cell, axis=0, return_index=True)
-    return p[np.sort(first)], float(area.sum())
+    # Keep the draw order independent of the block size. Only materialise
+    # coordinates for one block at a time, then for the retained samples.
+    s = np.sqrt(rng.random(n))
+    r = rng.random(n)
+
+    def points(index):
+        i = t[index]
+        u, v = s[index, None], r[index, None]
+        return (1 - u) * a[i] + (u * (1 - v)) * b[i] + (u * v) * c[i]
+
+    # Flatten each integer voxel triplet to a unique key without allocating
+    # the voxel grid. Pad both ends for rounding at triangle boundaries.
+    lo = np.floor(vertices.min(axis=0) / spacing).astype(np.int64) - 1
+    size = np.floor(vertices.max(axis=0) / spacing).astype(np.int64) + 2 - lo
+    if math.prod(map(int, size)) > np.iinfo(np.intp).max:
+        # Widely separated mesh components can exceed the flat index range.
+        cells = np.floor(points(slice(None)) / spacing).astype(np.int64)
+        _, first = np.unique(cells, axis=0, return_index=True)
+    else:
+        keys = np.empty(n, np.intp)
+        block_size = 65536
+        for start in range(0, n, block_size):
+            block = slice(start, start + block_size)
+            cells = np.floor(points(block) / spacing).astype(np.int64) - lo
+            keys[block] = np.ravel_multi_index(cells.T, size)
+        _, first = np.unique(keys, return_index=True)
+    return points(np.sort(first)), float(area.sum())
 
 
 def build(vertices, faces, *, pitch=0.02, margin=0.1, spacing=0.05, seed=0, k=8):
@@ -189,14 +234,23 @@ def build(vertices, faces, *, pitch=0.02, margin=0.1, spacing=0.05, seed=0, k=8)
     lo, hi = vertices.min(0) - margin, vertices.max(0) + margin
     shape = tuple(int(math.ceil((hi[d] - lo[d]) / pitch)) + 1 for d in range(3))
     axes = [lo[d] + pitch * np.arange(shape[d]) for d in range(3)]
-    X, Y, Z = np.meshgrid(*axes, indexing="ij")
-    points = np.stack([X.ravel(order="F"), Y.ravel(order="F"), Z.ravel(order="F")], axis=1)
-    dist = unsigned_distance(vertices, faces, points, k=k)
-    inside = inside_grid(vertices, faces, lo, pitch, shape).ravel(order="F")
-    phi = np.where(inside, -dist, dist).reshape(shape, order="F")
+    # Stream one xy plane at a time. Keep the precision of the triangle
+    # distances until writing the float32 samples, in x-fastest order.
+    nx, ny, nz = shape
+    plane = np.empty((ny, nx, 3))
+    plane[..., 0] = axes[0]
+    plane[..., 1] = axes[1][:, None]
+    phi = np.empty((nz, ny, nx), dtype=np.float32)
+    query = _mesh_query(vertices, faces, k)
+    for z, layer in zip(axes[2], phi):
+        plane[..., 2] = z
+        query(plane.reshape(-1, 3), layer.ravel())
+    phi = phi.T
+    inside = inside_grid(vertices, faces, lo, pitch, shape)
+    np.negative(phi, out=phi, where=inside)
     nodes, area = surface_nodes(vertices, faces, spacing, seed=seed)
     return {
-        "phi": phi.astype(np.float32), "origin": lo, "pitch": float(pitch), "spacing": float(spacing),
+        "phi": phi, "origin": lo, "pitch": float(pitch), "spacing": float(spacing),
         "nodes": nodes, "volume": volume, "inertia": np.diag(tensor).copy(), "inertia_tensor": tensor,
         "centroid": centroid, "bound": float(np.linalg.norm(vertices, axis=1).max()), "area": area,
         "grid_volume": float(inside.sum() * pitch ** 3),
@@ -290,7 +344,7 @@ def build_library(output, model="all", *, pitch=0.02, margin=0.1, spacing=0.05, 
     tasks = [(str(resources().joinpath(n)), str(output / f"{n}.levelset"), kw) for n in names]
     if processes > 1:
         from multiprocessing import Pool
-        with Pool(processes) as pool:
+        with Pool(min(processes, len(tasks))) as pool:
             records = pool.map(_build_one, tasks, chunksize=1)
     else:
         records = [_build_one(t) for t in tasks]

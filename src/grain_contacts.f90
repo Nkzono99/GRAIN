@@ -5,46 +5,65 @@ module grain_contacts
   use grain_particles, only: particles_t
   use grain_domain, only: domain_t, minimum_image
   use grain_walls, only: plane_distance
-  use grain_cells, only: cells_t, build_cells, neighbor_cells, estimate_stencil_work
+  use grain_cells, only: cells_t, build_cells, neighbor_cells, estimate_stencil_work, order_neighbors, refresh_neighbors
   use grain_adhesion, only: jkr_gap
   use grain_parallel, only: worker_count, partition_rows
   use grain_mpi, only: mpi_size, mpi_rank, mpi_rows, gather_mpi_pairs, contact_owner
   use grain_contact_types, only: contact_t, contacts_t, mdr_spring_count, current_geometry_as_previous
   use grain_clump_contacts, only: share_clump_adhesion
+  use grain_wheel, only: wheel_parts, wheel_near, wheel_part_geometry, wheel_wall_radius
   implicit none
   private
   public :: contact_t, contacts_t, rebuild_contacts, share_clump_adhesion
   public :: contact_owner, mdr_spring_count
-  integer, parameter :: search_ok = 0, coincident_centers = 1, behind_floor = 2
+  integer, parameter :: search_ok = 0, coincident_centers = 1, behind_floor = 2, inside_wheel = 3
 
   type :: pair_list_t
     integer, allocatable :: item(:,:)
   end type pair_list_t
 
 contains
-  subroutine rebuild_contacts(particles, domain, contacts, error, work, young, wall_young, reuse_mdr_history)
+  ! wheel_work is the work of adhesion with the wheel parts (default: work).
+  subroutine rebuild_contacts(particles, domain, contacts, error, work, young, wall_young, reuse_mdr_history, wheel_work)
     type(particles_t), intent(in) :: particles
     type(domain_t), intent(in) :: domain
     type(contacts_t), intent(inout) :: contacts
     character(len=:), allocatable, intent(out) :: error
-    real(dp), intent(in), optional :: work, young, wall_young
+    real(dp), intent(in), optional :: work, young, wall_young, wheel_work
     logical, intent(in), optional :: reuse_mdr_history
     type(cells_t) :: cells
     type(contacts_t) :: old
     integer(i64), allocatable :: search_work(:)
-    real(dp) :: search_gap, adhesion_work
+    real(dp) :: search_gap, adhesion_work, wheel_adhesion_work
     integer :: n, status
-    logical :: move_springs
+    logical :: move_springs, index_only
 
     adhesion_work = 0.0_dp
     if (present(work)) adhesion_work = work
+    wheel_adhesion_work = adhesion_work
+    if (present(wheel_work)) wheel_adhesion_work = wheel_work
     search_gap = 0.0_dp
     if (adhesion_work > 0) search_gap = jkr_gap(maxval(particles%radius)/2, young, adhesion_work)
-    call build_cells(particles, domain, cells, error, search_gap)
-    if (allocated(error)) return
     n = size(particles%id)
-    if (n >= 512 .and. (mpi_size > 1 .or. worker_count(n, 512) > 1)) &
-      call estimate_stencil_work(cells, domain, search_work)
+    index_only = .false.
+    ! Lists start to pay off on large single-rank beds. The regular
+    ! stencil also handles long-range JKR contacts, MPI work estimates and
+    ! the small-clump mask. A preallocated list opts a small bed in, too.
+    if (mpi_size == 1 .and. adhesion_work <= 0 .and. .not. allocated(particles%owner_neighbors) .and. &
+        (n >= 2048 .or. allocated(contacts%neighbors))) then
+      call move_alloc(contacts%neighbors, old%neighbors)
+      if (.not. allocated(old%neighbors)) allocate(old%neighbors)
+      call refresh_neighbors(particles, domain, old%neighbors, error)
+      if (allocated(error)) return
+      index_only = old%neighbors%complete
+    else if (allocated(contacts%neighbors)) then
+      deallocate(contacts%neighbors)
+    end if
+    call build_cells(particles, domain, cells, error, search_gap, index_only)
+    if (allocated(error)) return
+    ! MPI ranks need a static work estimate. Within one rank the thread
+    ! team already takes blocks dynamically; avoid a serial stencil pass.
+    if (n >= 512 .and. mpi_size > 1) call estimate_stencil_work(cells, domain, search_work)
     move_springs = .false.
     if (present(reuse_mdr_history)) move_springs = mpi_size == 1 .and. reuse_mdr_history .and. contacts%n > 0
     old%n = contacts%n
@@ -56,6 +75,7 @@ contains
     else
       call search_mpi()
     end if
+    call move_alloc(old%neighbors, contacts%neighbors)
     if (status == search_ok) then
       if (move_springs) call transfer_local_springs()
       return
@@ -69,6 +89,8 @@ contains
       error = 'Coincident particle centers; contact normal is undefined.'
     case (behind_floor)
       error = 'Particle center is behind the floor; check positions or reduce dt.'
+    case (inside_wheel)
+      error = 'Particle center is inside the wheel; check positions or reduce dt.'
     end select
   contains
     ! Transfer the large spring arrays only after all rows have succeeded.
@@ -98,7 +120,7 @@ contains
       capacity = max(16, 2*old%n/(mpi_size*workers))
       if (workers == 1) then
         call search_contact_rows(particles, domain, cells, old, found, first, last, capacity, &
-          adhesion_work, young, wall_young, keep_history, move_springs, status, pairs)
+          adhesion_work, wheel_adhesion_work, young, wall_young, keep_history, move_springs, status, pairs)
       else
         call search_parallel(first, last, workers, capacity, found, keep_history, pairs)
       end if
@@ -115,17 +137,23 @@ contains
       integer :: block, k, nrows, tiles, tile_capacity
 
       nrows = last-first+1
-      tiles = min(nrows, 4*workers)
+      tiles = min(nrows, merge(4, 8, allocated(search_work))*workers)
       tile_capacity = max(16, (capacity-1)*workers/tiles+1)
       allocate(blocks(tiles), compact(tiles), ends(0:tiles), offsets(0:tiles), statuses(tiles))
-      call partition_rows(search_work, first, last, ends)
+      if (allocated(search_work)) then
+        call partition_rows(search_work, first, last, ends)
+      else
+        do block = 0, tiles
+          ends(block) = first-1+int(int(nrows, i64)*block/tiles)
+        end do
+      end if
       !$omp parallel do default(none) num_threads(workers) schedule(dynamic, 1) &
-      !$omp& shared(particles, domain, cells, old, blocks, compact, ends, tile_capacity, adhesion_work, young, wall_young, &
-      !$omp& keep_history, move_springs, statuses, tiles)
+      !$omp& shared(particles, domain, cells, old, blocks, compact, ends, tile_capacity, adhesion_work, &
+      !$omp& wheel_adhesion_work, young, wall_young, keep_history, move_springs, statuses, tiles)
       do block = 1, tiles
         call search_contact_rows(particles, domain, cells, old, blocks(block), ends(block-1)+1, &
-          ends(block), tile_capacity, adhesion_work, young, wall_young, keep_history, move_springs, &
-          statuses(block), compact(block))
+          ends(block), tile_capacity, adhesion_work, wheel_adhesion_work, young, wall_young, keep_history, &
+          move_springs, statuses(block), compact(block))
       end do
       !$omp end parallel do
 
@@ -214,22 +242,23 @@ contains
   end subroutine rebuild_contacts
 
   subroutine search_contact_rows(particles, domain, cells, old, contacts, first, last, capacity, &
-      adhesion_work, young, wall_young, keep_history, move_springs, status, pairs)
+      adhesion_work, wheel_work, young, wall_young, keep_history, move_springs, status, pairs)
     type(particles_t), intent(in) :: particles
     type(domain_t), intent(in) :: domain
     type(cells_t), intent(in) :: cells
     type(contacts_t), intent(in) :: old
     type(contacts_t), intent(out) :: contacts
     integer, intent(in) :: first, last, capacity
-    real(dp), intent(in) :: adhesion_work
+    real(dp), intent(in) :: adhesion_work, wheel_work
     real(dp), intent(in), optional :: young, wall_young
     logical, intent(in) :: keep_history, move_springs
     integer, intent(out) :: status
     type(pair_list_t), optional, intent(out) :: pairs
     type(contact_t) :: entry
-    real(dp) :: separation(3), distance, radius_sum, gap, radius
-    integer :: i, j, cell, nneighbors, neighbors(27), shift(3)
+    real(dp) :: separation(3), distance, radius_sum, gap, radius, normal(3), reach
+    integer :: i, j, cell, nneighbors, neighbors(27), shift(3), part, next
     integer(i64) :: key(3)
+    logical :: active, listed
 
     status = search_ok
     if (keep_history) then
@@ -239,22 +268,31 @@ contains
     end if
     do i = first, last
       if (keep_history) contacts%row(i-first+1) = contacts%n + 1
-      call neighbor_cells(cells, domain, i, neighbors, nneighbors)
+      listed = allocated(old%neighbors)
+      if (listed) listed = old%neighbors%partner(0,i) >= 0
+      if (listed) then
+        nneighbors = old%neighbors%partner(0,i)
+        neighbors(:nneighbors) = old%neighbors%partner(1:nneighbors,i)
+        call order_neighbors(cells, domain, i, neighbors, nneighbors)
+      else
+        call neighbor_cells(cells, domain, i, neighbors, nneighbors)
+      end if
       do cell = 1, nneighbors
-        j = cells%head(neighbors(cell))
-        ! Cell lists have descending particle indices. Every later entry
-        ! also belongs to a previously searched row once j reaches i.
-        do while (j > i)
+        if (listed) then
+          next = neighbors(cell)
+        else
+          next = cells%head(neighbors(cell))
+        end if
+        ! A listed partner is a single candidate. In the full stencil the
+        ! linked list descends, so all entries after j <= i are redundant.
+        do while (next > i)
+          j = next
+          next = 0
+          if (.not. listed) next = cells%next(j)
           if (allocated(particles%owner)) then
-            if (particles%owner(i) == particles%owner(j)) then
-              j = cells%next(j)
-              cycle
-            end if
+            if (particles%owner(i) == particles%owner(j)) cycle
             if (allocated(particles%owner_neighbors)) then
-              if (.not. particles%owner_neighbors(particles%owner(i),particles%owner(j))) then
-                j = cells%next(j)
-                cycle
-              end if
+              if (.not. particles%owner_neighbors(particles%owner(i),particles%owner(j))) cycle
             end if
           end if
           call minimum_image(particles, domain, i, j, separation, shift, key)
@@ -262,14 +300,8 @@ contains
           ! Reject non-adhesive distant pairs before constructing the large
           ! history object. Clumps generate many such candidate bead pairs.
           if (adhesion_work <= 0) then
-            if (any(abs(separation) >= radius_sum)) then
-              j = cells%next(j)
-              cycle
-            end if
-            if (sum(separation**2) >= radius_sum**2) then
-              j = cells%next(j)
-              cycle
-            end if
+            if (any(abs(separation) >= radius_sum)) cycle
+            if (sum(separation**2) >= radius_sum**2) cycle
           end if
           distance = norm(separation)
           gap = 0.0_dp
@@ -296,7 +328,6 @@ contains
               call append_pair(pairs, contacts%n, i, j)
             end if
           end if
-          j = cells%next(j)
         end do
       end do
       if (domain%floor%enabled) then
@@ -323,9 +354,53 @@ contains
           end if
         end if
       end if
+      if (domain%wheel%enabled) then
+        ! After the floor: the rim (j = -1), then grouser k (j = -1-k). Each part
+        ! keeps its own history, so a sphere in a rim-grouser corner has two contacts.
+        reach = particles%radius(i)+domain%wheel%reach_margin
+        if (wheel_near(domain%wheel, domain%lengths, domain%periodic, particles%position(:, i), reach)) then
+          do part = 1, wheel_parts(domain%wheel)
+            call wheel_part_geometry(domain%wheel, domain%lengths, domain%periodic, part, particles%position(:, i), &
+              distance, normal, shift, active)
+            if (distance <= 0.0_dp) then
+              status = inside_wheel
+              return
+            end if
+            if (.not. active) cycle
+            gap = 0.0_dp
+            if (wheel_work > 0) then
+              entry%i = i
+              entry%j = -part
+              entry%key = 0
+              if (old_index(old, entry) > 0) then
+                radius = wall_radius(particles%radius(i), wheel_wall_radius(domain%wheel, -part, normal))
+                gap = jkr_gap(radius, wall_young, wheel_work)
+              end if
+            end if
+            if (distance < particles%radius(i)+gap) then
+              if (keep_history) then
+                entry = contact_t(i=i, j=-part, shift=shift)
+                call wall_geometry(entry, normal, distance, particles%radius(i))
+                call restore_history(old, entry, copy_micro=.not. move_springs)
+                call append_contact(contacts, entry)
+              else
+                call append_pair(pairs, contacts%n, i, -part)
+              end if
+            end if
+          end do
+        end if
+      end if
     end do
     if (keep_history) contacts%row(last-first+2) = contacts%n + 1
   end subroutine search_contact_rows
+
+  ! Effective radius of a sphere on a wall of curvature radius curvature (0: flat).
+  pure real(dp) function wall_radius(radius, curvature) result(effective)
+    real(dp), intent(in) :: radius, curvature
+
+    effective = radius
+    if (curvature > 0) effective = radius*curvature/(radius+curvature)
+  end function wall_radius
 
   subroutine append_pair(pairs, n, i, j)
     type(pair_list_t), intent(inout) :: pairs
@@ -372,10 +447,19 @@ contains
     type(domain_t), intent(in) :: domain
     real(dp), intent(in) :: distance, radius
 
-    entry%normal = domain%floor%normal
+    call wall_geometry(entry, domain%floor%normal, distance, radius)
+  end subroutine floor_geometry
+
+  ! A wall (floor or wheel part) contacts the sphere at its surface point along
+  ! -normal; the whole arm belongs to the sphere.
+  pure subroutine wall_geometry(entry, normal, distance, radius)
+    type(contact_t), intent(inout) :: entry
+    real(dp), intent(in) :: normal(3), distance, radius
+
+    entry%normal = normal
     entry%overlap = radius - distance
     entry%arm_i = distance
-  end subroutine floor_geometry
+  end subroutine wall_geometry
 
   subroutine reconstruct_contact(entry, pair, particles, domain, old)
     type(contact_t), intent(out) :: entry
@@ -384,7 +468,8 @@ contains
     type(domain_t), intent(in) :: domain
     type(contacts_t), intent(inout) :: old
     integer :: i, j, previous
-    real(dp) :: separation(3), distance, radius_sum
+    real(dp) :: separation(3), distance, radius_sum, normal(3)
+    logical :: active
 
     i = pair(1)
     j = pair(2)
@@ -393,6 +478,10 @@ contains
     if (j == 0) then
       distance = plane_distance(domain%floor, particles%position(:, i))
       call floor_geometry(entry, domain, distance, particles%radius(i))
+    else if (j < 0) then
+      call wheel_part_geometry(domain%wheel, domain%lengths, domain%periodic, -j, particles%position(:, i), &
+        distance, normal, entry%shift, active)
+      call wall_geometry(entry, normal, distance, particles%radius(i))
     else
       call minimum_image(particles, domain, i, j, separation, entry%shift, entry%key)
       distance = norm(separation)

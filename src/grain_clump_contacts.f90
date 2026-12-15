@@ -8,7 +8,7 @@ module grain_clump_contacts
   private
   public :: share_clump_adhesion
 contains
-  ! Rigid clumps: proxy contacts of one body pair (or one body and the floor) whose
+  ! Rigid clumps: proxy contacts of one body pair (or one body and a wall part) whose
   ! contact points lie closer than ratio x the smaller body radius are one physical
   ! contact, so each of the m linked proxy contacts carries 1/m of the pull-off force.
   ! Links are transitive (single linkage). Contacts of a body pair always have i in the
@@ -31,7 +31,8 @@ contains
     allocate(point(3,contacts%n), partner(contacts%n), label(contacts%n))
     do k = 1, contacts%n
       point(:,k) = particles%position(:,contacts%item(k)%i) - contacts%item(k)%arm_i*contacts%item(k)%normal
-      partner(k) = 0
+      ! Walls keep their own index: the floor 0, wheel parts j < 0.
+      partner(k) = contacts%item(k)%j
       if (contacts%item(k)%j > 0) partner(k) = particles%owner(contacts%item(k)%j)
       label(k) = k
     end do

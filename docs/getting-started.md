@@ -62,6 +62,9 @@ extra は用途に応じて選びます。`plot`（`grain analyse --plot`）、`
 | [two_spheres.toml](../examples/two_spheres.toml) | 2 球の弾性正面衝突。最終速度が反転する |
 | [periodic_floor.toml](../examples/periodic_floor.toml) | 周期境界をまたいだ接触と床の動作確認（静止した充填ではない） |
 
+格子に並べた 288 球の上でグローサー付きの車輪を走らせる例は [examples/wheel.toml](../examples/wheel.toml) です
+（[車輪で層を走らせる](guide/wheel.md)）。
+
 ## 堆積配置を作る
 
 80 球を沈降させ、付着を有効にして静止させる例です（1 コアで約 8 分）。

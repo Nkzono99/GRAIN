@@ -1,7 +1,7 @@
 ! SPDX-License-Identifier: MPL-2.0
 module grain_rigid
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
-  use grain_kinds, only: dp
+  use grain_kinds, only: dp, i64
   use grain_orientation, only: advance_orientation
   implicit none
   private
@@ -76,15 +76,18 @@ contains
   subroutine rigid_drift(q,momentum,inertia,dt)
     real(dp), intent(inout) :: q(4)
     real(dp), intent(in) :: momentum(3),inertia(3),dt
-    real(dp) :: half(4),omega(3)
+    real(dp) :: half(4),previous(4),omega(3)
     integer :: iteration
     half=q
     ! Midpoint orientation with fixed world angular momentum. Unlike omega +=
     ! torque/I_scalar, this includes free precession of an asymmetric body.
     do iteration=1,8
+      previous=half
       omega=rigid_omega(half,momentum,inertia)
       half=q
       call advance_orientation(half,omega,dt/2)
+      ! A bitwise fixed point cannot change in the remaining iterations.
+      if (all(transfer(half,0_i64,4)==transfer(previous,0_i64,4))) exit
     end do
     omega=rigid_omega(half,momentum,inertia)
     call advance_orientation(q,omega,dt)

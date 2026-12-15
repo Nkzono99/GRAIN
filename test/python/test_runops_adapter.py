@@ -111,6 +111,16 @@ class RunopsAdapter(unittest.TestCase):
         self.assertNotIn(str(self.run), text)
 
     @unittest.skipUnless(HAS_RUNOPS, "optional runops dependency not installed")
+    def test_render_redirects_the_wheel_file_only_for_wheel_runs(self):
+        self.adapter.render_inputs({}, self.run)
+        self.assertNotIn("wheel_file", tomllib.loads((self.run / "input/grain.toml").read_text())["output"])
+        wheel = self.make_run("wheel", EXPLICIT + "[wheel]\nradius = 0.001\n")
+        self.adapter.render_inputs({}, wheel)
+        config = tomllib.loads((wheel / "input/grain.toml").read_text())
+        self.assertEqual(config["output"]["wheel_file"], "../work/wheel.csv")
+        self.assertIn("wheel.csv", self.adapter.keep_patterns())
+
+    @unittest.skipUnless(HAS_RUNOPS, "optional runops dependency not installed")
     def test_render_sets_checkpoint_for_rigid_clumps(self):
         clump = self.make_run("clump", EXPLICIT.replace("[checkpoint]\ninterval = 2\n", "").replace(
             "density = 3000.0\n", 'density = 3000.0\nshape_file = "shape.clump"\n'))
@@ -179,6 +189,58 @@ class RunopsAdapter(unittest.TestCase):
             self.assertEqual((continued / artifact).read_bytes(), (full / artifact).read_bytes())
 
     @unittest.skipUnless(HAS_RUNOPS and EXECUTABLE, "set GRAIN_TEST_EXECUTABLE and install runops")
+    def test_levelset_wheel_checkpoint_can_extend_a_run(self):
+        from grain_dem import levelset
+
+        shape = levelset.sphere(pitch=0.05, spacing=0.08, margin=0.25)
+        config = """[run]
+dt = 1e-5
+steps = 10
+[particles]
+radius = 1.0
+density = 1.0
+shape_file = "sphere.levelset"
+positions = [[0.0, 0.0, -4.995]]
+[material]
+young_modulus = 1e5
+[contact]
+normal = "hertz"
+restitution = 0.5
+friction = 0.5
+[wheel]
+radius = 4.0
+width = 2.0
+center = [0.0, 0.0, 0.0]
+speed = 0.2
+angular_velocity = 0.35
+[output]
+wheel_interval = 2
+"""
+
+        def execute(name, steps, previous=None):
+            run = self.make_run(name, config)
+            levelset.write(run / "input/sphere.levelset", shape)
+            self.adapter.render_inputs({"run.steps": steps}, run)
+            if previous:
+                self.adapter.extend_inputs(previous, run, {})
+            result = subprocess.run([EXECUTABLE, "input/grain.toml"], cwd=run, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(self.adapter.detect_status(run), "completed")
+            summary = json.loads((run / "work/summary.json").read_text())
+            self.assertEqual(summary["wheel_contacts"], 1)
+            self.assertEqual(_checkpoint_step(run / "work/checkpoint.bin"), steps)
+            return run
+
+        partial = execute("ls-start", 5)
+        resumed = execute("ls-resume", 10, previous=partial)
+        full = execute("ls-full", 10)
+        for artifact in ("particles.csv", "particles.csv.shapes.csv", "contacts.csv", "summary.json", "checkpoint.bin"):
+            self.assertEqual((resumed / "work" / artifact).read_bytes(), (full / "work" / artifact).read_bytes(), artifact)
+        start = (partial / "work/wheel.csv").read_bytes().splitlines()
+        tail = (resumed / "work/wheel.csv").read_bytes().splitlines()[1:]
+        self.assertEqual(start + tail, (full / "work/wheel.csv").read_bytes().splitlines())
+
+    @unittest.skipUnless(HAS_RUNOPS and EXECUTABLE, "set GRAIN_TEST_EXECUTABLE and install runops")
     def test_real_template_step_limit_is_not_a_settled_packing(self):
         (self.run / "input/grain.toml").write_text(self.adapter.case_template()["grain.toml"])
         self.adapter.render_inputs({"run.steps": 10}, self.run)
@@ -195,7 +257,8 @@ class ContinuationKeys(unittest.TestCase):
         keys = Adapter().continuation_keys()
         for allowed in ("run.steps", "output.particles_file", "checkpoint.interval_steps"):
             self.assertTrue(any(fnmatch.fnmatchcase(allowed, k) for k in keys), allowed)
-        for physics in ("run.dt", "particles.count", "contact.friction"):
+        self.assertTrue(any(fnmatch.fnmatchcase("output.wheel_interval", k) for k in keys))
+        for physics in ("run.dt", "particles.count", "contact.friction", "wheel.speed", "wheel.load"):
             self.assertFalse(any(fnmatch.fnmatchcase(physics, k) for k in keys), physics)
 
 
