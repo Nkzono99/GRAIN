@@ -12,11 +12,13 @@ module grain_config
   use grain_vibration, only: vibration_t, vibration_end
   use grain_tribocharging, only: tribocharging_t
   use grain_wheel, only: wheel_outer_radius, wheel_floor_clearance
+  use grain_checkpoint, only: checkpoint_signature_length
   use tomlf, only: toml_table, toml_array, toml_key, toml_error, toml_parse, toml_serialize, get_value, set_value, &
     toml_len => len
   implicit none
   private
   public :: config_t, read_config, parse_config
+  integer, parameter :: longest_text_array = 2000
 
   ! See docs/reference/input.md for defaults and supported keys.
   type :: config_t
@@ -45,6 +47,7 @@ module grain_config
     character(len=:), allocatable :: contacts_file
     character(len=:), allocatable :: diagnostics_file, summary_file
     character(len=:), allocatable :: checkpoint_file, restart_file, signature, snapshot_prefix
+    character(len=:), allocatable :: restart_signature
     integer :: checkpoint_interval = 0, snapshot_interval = 0
     ! [wheel] lives in domain%wheel. Its settings bind a checkpoint through
     ! wheel_signature, so a bed checkpoint without a wheel can receive one.
@@ -66,7 +69,7 @@ contains
     type(toml_table), allocatable :: table
     type(toml_error), allocatable :: parse_error
     character(len=512) :: message
-    integer :: unit, stat, slash, i
+    integer :: unit, stat, slash, i, saved_length
     integer(i64) :: bytes
     character(len=:), allocatable :: shape_path, source
 
@@ -114,6 +117,23 @@ contains
     if (config%resume == 'auto') then
       inquire(file=config%checkpoint_file, exist=config%resuming)
       if (config%resuming) config%restart_file = config%checkpoint_file
+    end if
+    ! Through v0.5.1 even large explicit beds used the complete TOML text.
+    ! Only pay the quadratic serialization cost to import such a checkpoint.
+    ! Even the shortest position triplet [0,0,0] takes seven characters.
+    if (len(config%restart_file) > 0 .and. allocated(config%positions)) then
+      if (size(config%positions,2) > longest_text_array) then
+        saved_length = checkpoint_signature_length(config%restart_file)
+        if (saved_length > len(config%signature) .and. saved_length >= 7_i64*size(config%positions,2)) then
+          call toml_parse(table, source, parse_error)
+          if (allocated(parse_error)) then
+            error = 'Cannot reconstruct the original checkpoint settings: '//parse_error%message
+            return
+          end if
+          call keep_physical_settings(table)
+          config%restart_signature = toml_serialize(table)
+        end if
+      end if
     end if
     call resolve_path(filename,config%snapshot_prefix)
     call resolve_path(filename,config%wheel_file)
@@ -404,6 +424,16 @@ contains
     if (allocated(error)) return
     if (table%has_key('wheel')) call read_wheel_settings(table,config,error)
     if (allocated(error)) return
+    call keep_physical_settings(table)
+    call digest_long_arrays(table, config)
+    config%signature = toml_serialize(table)
+    config%restart_signature = config%signature
+  end subroutine decode_config
+
+  subroutine keep_physical_settings(table)
+    type(toml_table), intent(inout) :: table
+    type(toml_table), pointer :: section
+
     ! Bind checkpoints to every physical/deposition setting; output paths,
     ! restart controls and the final step limit may change on continuation.
     ! [wheel] is bound separately (wheel_signature in the checkpoint's wheel block).
@@ -412,9 +442,7 @@ contains
     call table%delete('wheel')
     call get_value(table,'run',section)
     call section%delete('steps')
-    call digest_long_arrays(table, config)
-    config%signature = toml_serialize(table)
-  end subroutine decode_config
+  end subroutine keep_physical_settings
 
   ! toml-f serializes in quadratic time, so long explicit particle arrays enter
   ! the signature as their length and a hash of the parsed values. Inputs up to
@@ -422,11 +450,10 @@ contains
   subroutine digest_long_arrays(table, config)
     type(toml_table), intent(inout) :: table
     type(config_t), intent(in) :: config
-    integer, parameter :: longest = 2000
     type(toml_table), pointer :: section
 
     if (.not. allocated(config%positions)) return
-    if (size(config%positions, 2) <= longest) return
+    if (size(config%positions, 2) <= longest_text_array) return
     call get_value(table, 'particles', section)
     if (.not. associated(section)) return
     call replace('positions', real_digest(reshape(config%positions, [size(config%positions)])))

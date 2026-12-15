@@ -501,8 +501,8 @@ file = "state.bin"
         centers = [((i+.5)*spacing, (j+.5)*spacing, 1e-4+k*spacing)
                    for k in range(16) for j in range(12) for i in range(12)]
 
-        def source(steps, moved=None, checkpoint=""):
-            positions = [f"[{x + (1e-9 if n == moved else 0.0)}, {y}, {z}]" for n, (x, y, z) in enumerate(centers)]
+        def source(steps, moved=None, checkpoint="", points=centers):
+            positions = [f"[{x + (1e-9 if n == moved else 0.0)}, {y}, {z}]" for n, (x, y, z) in enumerate(points)]
             return f"""[run]
 dt = 1e-7
 steps = {steps}
@@ -534,6 +534,36 @@ particles_file = "particles.csv"
         self.assertEqual(self.output.read_bytes(), expected)
         self.config.write_text(source(4, moved=1000, checkpoint='[checkpoint]\nrestart = "state.bin"\n'))
         self.assertIn("settings differ", self.invoke(self.config, success=False).stderr)
+
+        # Recreate a v0.5.1 signature with toml-f's own number formatting.
+        # Each half is below the digest threshold and stores the complete array.
+        def half(points):
+            self.config.write_text(source(0, points=points, checkpoint='[checkpoint]\nfile = "half.bin"\n'))
+            self.invoke(self.config)
+            data = (self.case / "half.bin").read_bytes()
+            size, = struct.unpack_from("=i", data, 12)
+            signature = data[16:16+size]
+            line = next(s for s in signature.splitlines() if s.startswith(b"positions = ["))
+            return signature, line
+
+        mid = len(centers) // 2
+        signature, left = half(centers[:mid])
+        _, right = half(centers[mid:])
+        joined = left[:left.rindex(b"]")].rstrip() + b", " + right.split(b"[", 1)[1].lstrip()
+        legacy = signature.replace(left, joined)
+        state = self.case / "state.bin"
+        compact = state.read_bytes()
+        size, = struct.unpack_from("=i", compact, 12)
+        old = compact[:12] + struct.pack("=i", len(legacy)) + legacy + compact[16+size:]
+        state.write_bytes(old)
+        resume = '[checkpoint]\nfile = "state.bin"\nresume = "auto"\n'
+        self.config.write_text(source(4, moved=1000, checkpoint=resume))
+        self.invoke(self.config, success=False)
+        self.assertEqual(state.read_bytes(), old)
+        self.config.write_text(source(4, checkpoint=resume))
+        self.invoke(self.config)
+        self.assertEqual(self.output.read_bytes(), expected)
+        self.assertEqual(state.read_bytes()[:16+size], compact[:16+size])
 
     def test_wheel_rejections(self):
         cases = [

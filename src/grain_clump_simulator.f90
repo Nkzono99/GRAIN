@@ -202,10 +202,10 @@ contains
     completed=0
     if (restarting) then
       if (wheel) then
-        call read_rigid_checkpoint(cfg%restart_file,cfg%signature,max(1,shapes(shape_id)%n),completed,bodies, &
+        call read_rigid_checkpoint(cfg%restart_file,cfg%restart_signature,max(1,shapes(shape_id)%n),completed,bodies, &
           momentum,state,shape_identity,contacts,error,patches,contact_domain%wheel,cfg%wheel_signature,wheel_restored)
       else
-        call read_rigid_checkpoint(cfg%restart_file,cfg%signature,max(1,shapes(shape_id)%n),completed,bodies, &
+        call read_rigid_checkpoint(cfg%restart_file,cfg%restart_signature,max(1,shapes(shape_id)%n),completed,bodies, &
           momentum,state,shape_identity,contacts,error,patches)
       end if
       if (.not. allocated(error)) then

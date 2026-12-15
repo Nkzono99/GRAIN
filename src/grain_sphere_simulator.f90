@@ -102,14 +102,14 @@ contains
       if (wheel) call place_wheel(moving_domain%wheel, config%domain%lengths, config%domain%periodic)
       if (len(config%restart_file) > 0) then
         if (charging) then
-          call read_checkpoint(config%restart_file, config%signature, max_particles, completed, particles, contacts, &
+          call read_checkpoint(config%restart_file, config%restart_signature, max_particles, completed, particles, contacts, &
             deposition, error, charging_state%floor_charge)
         else if (wheel) then
-          call read_checkpoint(config%restart_file, config%signature, max_particles, completed, particles, contacts, &
+          call read_checkpoint(config%restart_file, config%restart_signature, max_particles, completed, particles, contacts, &
             deposition, error, wheel=moving_domain%wheel, wheel_signature=config%wheel_signature, &
             wheel_found=wheel_restored)
         else
-          call read_checkpoint(config%restart_file, config%signature, max_particles, completed, particles, contacts, &
+          call read_checkpoint(config%restart_file, config%restart_signature, max_particles, completed, particles, contacts, &
             deposition, error)
         end if
         if (.not. allocated(error)) then

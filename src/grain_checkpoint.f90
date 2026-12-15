@@ -16,6 +16,7 @@ module grain_checkpoint
   private
   public :: write_checkpoint, write_distributed_checkpoint, read_checkpoint, write_snapshot
   public :: write_rigid_checkpoint, read_rigid_checkpoint, checkpoint_shape_identity
+  public :: checkpoint_signature_length
   character(len=12), parameter :: magic = 'PEM3DCK0004'
   character(len=12), parameter :: rigid_magic = 'GRAINRCK0001'
   character(len=8), parameter :: charge_magic = 'TRIBO001'
@@ -28,6 +29,25 @@ module grain_checkpoint
     end function
   end interface
 contains
+  ! A hint for selecting the pre-digest comparison on restart. The actual
+  ! reader still checks the marker, length and every byte of the signature.
+  integer function checkpoint_signature_length(path) result(length)
+    character(len=*), intent(in) :: path
+    character(len=len(magic)) :: marker
+    integer :: unit, stat, n
+    integer(i64) :: bytes, pos
+
+    length = 0
+    open(newunit=unit, file=path, status='old', action='read', access='stream', form='unformatted', iostat=stat)
+    if (stat /= 0) return
+    read(unit,iostat=stat) marker,n
+    if (stat == 0) inquire(unit=unit,size=bytes,pos=pos,iostat=stat)
+    close(unit)
+    if (stat /= 0) return
+    if (marker /= magic .and. marker /= rigid_magic) return
+    if (n > 0 .and. n <= bytes-pos+1) length = n
+  end function checkpoint_signature_length
+
   ! All ranks call this entry point. The file codec only sees the complete state on rank 0.
   subroutine write_distributed_checkpoint(path, signature, step, particles, contacts, state, error, floor_charge, &
       wheel, wheel_signature)
