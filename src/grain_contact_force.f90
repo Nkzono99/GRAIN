@@ -39,12 +39,17 @@ contains
     logical, intent(in), optional :: reuse_geometry
     real(dp) :: reference, force(3), moment(3), young, wall_young, work, wheel_work
     integer :: i, j, k, workers
-    logical :: reuse, distributed
+    logical :: reuse, distributed, invalid
+    integer :: body_workers
 
+    body_workers = worker_count(size(particles%id), 2048)
+    !$omp parallel do default(none) num_threads(body_workers) if(body_workers > 1) schedule(static) &
+    !$omp& shared(particles, domain)
     do i = 1, size(particles%id)
       particles%force(:, i) = particles%mass(i) * domain%gravity
+      particles%torque(:, i) = 0.0_dp
     end do
-    particles%torque = 0.0_dp
+    !$omp end parallel do
     if (model%normal == 'none') then
       contacts%n = 0
       contacts%history_distributed = .false.
@@ -104,7 +109,15 @@ contains
       call add_coulomb_forces(particles, domain, coulomb_cutoff(model%coulomb_cutoff, particles), error)
       if (allocated(error)) return
     end if
-    if (any(.not. ieee_is_finite(particles%force)) .or. any(.not. ieee_is_finite(particles%torque))) then
+    invalid = .false.
+    !$omp parallel do default(none) num_threads(body_workers) if(body_workers > 1) schedule(static) &
+    !$omp& shared(particles) reduction(.or.:invalid)
+    do i = 1, size(particles%id)
+      invalid = invalid .or. any(.not. ieee_is_finite(particles%force(:,i))) .or. &
+        any(.not. ieee_is_finite(particles%torque(:,i)))
+    end do
+    !$omp end parallel do
+    if (invalid) then
       error = 'Non-finite contact force; check material, dt and overlap.'
     end if
   contains

@@ -39,7 +39,7 @@ contains
     type(deposition_state_t) :: state
     type(domain_t) :: contact_domain
     real(dp), allocatable :: momentum(:,:),principal(:,:),offset(:,:),vhalf(:,:),lhalf(:,:),vh(:,:),wh(:,:)
-    real(dp), allocatable :: x(:,:),v(:,:),w(:,:),grown(:,:)
+    real(dp), allocatable :: grown(:,:)
     real(dp) :: r(3,3),u1,u2,u3,kinetic,translation,rotation,overlap,residual,weight,scale,bound
     ! Box-frame vibration as for spheres: coordinates follow the floor and every body
     ! feels -m*a_box at its centre of mass (no torque in a non-rotating frame).
@@ -327,7 +327,7 @@ contains
   contains
     subroutine evolve()
       integer(i64) :: step
-      integer :: i, oldn
+      integer :: i, oldn, workers
       real(dp) :: time
       logical :: changed, enable_adhesion
 
@@ -374,21 +374,19 @@ contains
         vhalf=bodies%velocity
         lhalf=momentum
         bodies%position=bodies%position+cfg%dt*bodies%velocity
+        workers=worker_count(n,128)
+        !$omp parallel do default(none) if(workers>1) num_threads(workers) schedule(static) &
+        !$omp& shared(n,bodies,momentum,principal,cfg)
         do i=1,n
           call rigid_drift(bodies%orientation(:,i),momentum(:,i),principal(:,i),cfg%dt)
         end do
+        !$omp end parallel do
         call wrap_particles(bodies,cfg%domain,error)
         if (allocated(error)) return
         call update_geometry()
         if (allocated(error)) return
-        call update_velocities()
-        if (levelset) then
-          vh=bodies%velocity
-          wh=bodies%omega
-        else
-          vh=beads%velocity
-          wh=beads%omega
-        end if
+        ! Write the midpoint velocities directly into the history buffers.
+        call body_velocities(vh,wh)
         ! Full-step predictor for dashpots; spring history uses midpoint velocity.
         call kick(cfg%dt/2)
         call forces(cfg%dt,vh,wh)
@@ -483,7 +481,10 @@ contains
     end subroutine
     subroutine rebuild_proxies()
       integer :: map_unit, stat
+      real(dp), allocatable :: x(:,:)
+      if (allocated(vh)) deallocate(vh,wh)
       if (levelset) then
+        allocate(vh(3,n),wh(3,n))
         open(newunit=map_unit,file=cfg%particles_file//'.shapes.csv',status='replace',iostat=stat)
         if (stat/=0) then
           error='Cannot write body shape map.'
@@ -496,7 +497,7 @@ contains
         close(map_unit)
         return
       end if
-      if (allocated(x)) deallocate(x,v,w,offset)
+      if (allocated(offset)) deallocate(offset)
       if (allocated(first_bead)) deallocate(first_bead)
       allocate(first_bead(n+1))
       first_bead(1)=1
@@ -504,9 +505,9 @@ contains
         first_bead(i+1)=first_bead(i)+shapes(shape_id(i))%n
       end do
       k=first_bead(n+1)-1
-      allocate(x(3,k),v(3,k),w(3,k),offset(3,k))
-      x=0; v=0; w=0
-      call initialize_particles(beads,1.0_dp,1.0_dp,x,v,w)
+      allocate(x(3,k),vh(3,k),wh(3,k),offset(3,k))
+      x=0; vh=0; wh=0
+      call initialize_particles(beads,1.0_dp,1.0_dp,x,vh,wh)
       allocate(beads%owner(size(x,2)))
       ! The body-pair mask costs n**2 per force evaluation; large beds rely on
       ! the bead cells alone. Both find the same contacts in the same order.
@@ -576,20 +577,35 @@ contains
     end subroutine update_geometry
 
     subroutine update_velocities()
+      if (levelset) then
+        call body_velocities()
+      else
+        call body_velocities(beads%velocity,beads%omega)
+      end if
+    end subroutine update_velocities
+
+    ! The predictor and corrector write bead velocities for the force law.
+    ! At the midpoint the same calculation fills the spring-history buffers.
+    subroutine body_velocities(velocity,omega)
+      real(dp), optional, intent(out) :: velocity(:,:),omega(:,:)
       integer :: i,k,workers
       workers=worker_count(n,128)
       !$omp parallel do default(none) if(workers>1) num_threads(workers) schedule(static) &
-      !$omp& shared(n,bodies,momentum,principal,levelset,first_bead,beads,offset) private(k)
+      !$omp& shared(n,bodies,momentum,principal,levelset,first_bead,velocity,omega,offset) private(k)
       do i=1,n
         bodies%omega(:,i)=rigid_omega(bodies%orientation(:,i),momentum(:,i),principal(:,i))
-        if (levelset) cycle
-        do k=first_bead(i),first_bead(i+1)-1
-          beads%velocity(:,k)=bodies%velocity(:,i)+cross(bodies%omega(:,i),offset(:,k))
-          beads%omega(:,k)=bodies%omega(:,i)
-        end do
+        if (levelset) then
+          if (present(velocity)) velocity(:,i)=bodies%velocity(:,i)
+          if (present(omega)) omega(:,i)=bodies%omega(:,i)
+        else
+          do k=first_bead(i),first_bead(i+1)-1
+            velocity(:,k)=bodies%velocity(:,i)+cross(bodies%omega(:,i),offset(:,k))
+            omega(:,k)=bodies%omega(:,i)
+          end do
+        end if
       end do
       !$omp end parallel do
-    end subroutine update_velocities
+    end subroutine body_velocities
 
     subroutine forces(dt,history_v,history_w,same_geometry)
       real(dp), intent(in) :: dt

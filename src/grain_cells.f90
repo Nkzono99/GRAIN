@@ -4,6 +4,7 @@ module grain_cells
   use grain_kinds, only: dp, i64
   use grain_particles, only: particles_t
   use grain_domain, only: domain_t
+  use grain_parallel, only: worker_count
   implicit none
   private
   public :: cells_t, build_cells, neighbor_cells, estimate_stencil_work
@@ -21,7 +22,7 @@ contains
     character(len=:), allocatable, intent(out) :: error
     real(dp), intent(in), optional :: extra_range
     real(dp) :: cutoff, span(3), requested
-    integer :: n, budget, axis, i, cell
+    integer :: n, budget, axis, i, cell, workers
 
     n = size(particles%id)
     cutoff = 2.0_dp * maxval(particles%radius)
@@ -54,12 +55,19 @@ contains
       if (domain%periodic(axis)) cells%width(axis) = span(axis)/real(cells%count(axis), dp)
     end do
     allocate(cells%head(product(cells%count)), source=0)
-    allocate(cells%next(n), source=0)
+    allocate(cells%next(n))
     allocate(cells%index(3, n))
+    workers = worker_count(n, 2048)
+    ! Store each particle's cell in next until the ordered link pass.
+    !$omp parallel do default(none) if(workers > 1) num_threads(workers) schedule(static) shared(n, cells, particles)
     do i = 1, n
       cells%index(:, i) = 1 + int((particles%position(:, i)-cells%origin) / cells%width)
       cells%index(:, i) = max(1, min(cells%count, cells%index(:, i)))
-      cell = flatten(cells%index(:, i), cells%count)
+      cells%next(i) = flatten(cells%index(:, i), cells%count)
+    end do
+    !$omp end parallel do
+    do i = 1, n
+      cell = cells%next(i)
       ! Prepending in index order keeps each list in descending index order.
       cells%next(i) = cells%head(cell)
       cells%head(cell) = i

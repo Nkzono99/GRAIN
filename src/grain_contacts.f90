@@ -47,8 +47,9 @@ contains
     call build_cells(particles, domain, cells, error, search_gap)
     if (allocated(error)) return
     n = size(particles%id)
-    if (n >= 512 .and. (mpi_size > 1 .or. worker_count(n, 512) > 1)) &
-      call estimate_stencil_work(cells, domain, search_work)
+    ! MPI ranks need a static work estimate. Within one rank the thread
+    ! team already takes blocks dynamically; avoid a serial stencil pass.
+    if (n >= 512 .and. mpi_size > 1) call estimate_stencil_work(cells, domain, search_work)
     move_springs = .false.
     if (present(reuse_mdr_history)) move_springs = mpi_size == 1 .and. reuse_mdr_history .and. contacts%n > 0
     old%n = contacts%n
@@ -121,10 +122,16 @@ contains
       integer :: block, k, nrows, tiles, tile_capacity
 
       nrows = last-first+1
-      tiles = min(nrows, 4*workers)
+      tiles = min(nrows, merge(4, 8, allocated(search_work))*workers)
       tile_capacity = max(16, (capacity-1)*workers/tiles+1)
       allocate(blocks(tiles), compact(tiles), ends(0:tiles), offsets(0:tiles), statuses(tiles))
-      call partition_rows(search_work, first, last, ends)
+      if (allocated(search_work)) then
+        call partition_rows(search_work, first, last, ends)
+      else
+        do block = 0, tiles
+          ends(block) = first-1+int(int(nrows, i64)*block/tiles)
+        end do
+      end if
       !$omp parallel do default(none) num_threads(workers) schedule(dynamic, 1) &
       !$omp& shared(particles, domain, cells, old, blocks, compact, ends, tile_capacity, adhesion_work, &
       !$omp& wheel_adhesion_work, young, wall_young, keep_history, move_springs, statuses, tiles)

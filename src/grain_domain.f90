@@ -33,6 +33,13 @@ contains
     do axis = 1, 3
       if (.not. domain%periodic(axis)) cycle
       do i = 1, size(particles%id)
+        if (abs(particles%image(axis, i)) > huge(0_i64)/2_i64) then
+          error = 'Periodic image counter exhausted.'
+          return
+        end if
+        ! Avoid division and floating-point modulo for interior points.
+        ! Keep the zero case on the original path to canonicalise signed zeros.
+        if (particles%position(axis, i) > 0 .and. particles%position(axis, i) < domain%lengths(axis)) cycle
         ratio = particles%position(axis, i) / domain%lengths(axis)
         if (.not. ieee_is_finite(ratio)) then
           error = 'Periodic displacement is not finite.'
@@ -43,10 +50,6 @@ contains
           return
         end if
         turns = floor(ratio, kind=i64)
-        if (abs(particles%image(axis, i)) > huge(0_i64)/2_i64) then
-          error = 'Periodic image counter exhausted.'
-          return
-        end if
         particles%image(axis, i) = particles%image(axis, i) + turns
         particles%position(axis, i) = modulo(particles%position(axis, i), domain%lengths(axis))
       end do
@@ -67,6 +70,7 @@ contains
     shift = 0
     do axis = 1, 3
       if (.not. domain%periodic(axis)) cycle
+      if (abs(separation(axis)) < 0.5_dp*domain%lengths(axis)) cycle
       shift(axis) = -nint(separation(axis) / domain%lengths(axis))
       separation(axis) = separation(axis) + real(shift(axis), dp) * domain%lengths(axis)
     end do
