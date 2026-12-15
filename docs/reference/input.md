@@ -269,7 +269,7 @@ level-set 剛体（`GRAINLS1` の形状ファイル）のときだけ指定で�
 | キー | TOML 型 | 単位 | 既定値・必須条件 | 内容・制約 |
 |---|---|---|---|---|
 | `patch_ratio` | 実数 | — | `0.2` | 同じ組の接点がこの比 × 小さい方の半径より近ければ一つの接触として一定付着の Fc を分け合う。接線ばねの履歴は接点が `patch_ratio`/4 以内にとどまる間だけ引き継ぐ。正 |
-| `contact_radius_ratio` | 実数 | — | `1.0` | 各接点の Hertz・Mindlin に使う仮想球の半径（この比 × 剛体の半径）。`search_margin` の2倍以上 |
+| `contact_radius_ratio` | 実数 | — | `1.0` | 各接点の Hertz・Mindlin に使う仮想球の半径（この比 × 剛体の半径）。`search_margin` と、指定した場合は `wheel.levelset_search_margin` のそれぞれ 2 倍以上 |
 | `search_margin` | 実数 | — | `0.02` | 相手の表面からこの比 × 小さい方の半径より近い表面点を接点の候補にする。正 |
 | `list_skin` | 実数 | — | `0.01` | 組ごとの表面点の一覧を作り直すまでに許す2物体の相対的な動き（この比 × 小さい方の半径）。結果は変えず速さだけを変える。`0` で一覧を使わず毎 step すべての点を調べる。0 以上 |
 
@@ -293,6 +293,7 @@ level-set 剛体（`GRAINLS1` の形状ファイル）のときだけ指定で�
 | `mass` | 実数 | kg | `"load"` で必須 | 上下の運動の質量（正） |
 | `friction` | 実数 | — | `contact.friction` | 車輪と粒子の Coulomb 摩擦係数（非負） |
 | `adhesion` | 真偽 | — | `true` | 車輪と粒子の付着の有無。`[adhesion]` があるときに指定でき、付着のモデルとパラメータは床と同じ |
+| `levelset_search_margin` | 実数 | — | `levelset.search_margin` | level-set 剛体専用。車輪だけ表面点を探す距離をこの比 × 剛体半径にする。正、`levelset.contact_radius_ratio` の半分以下。[使用例](../guide/wheel.md#車輪だけ探索の余白を広げる) |
 | `grousers` | 整数 | — | `0` | 等間隔に並べるグローサー（板状の突起）の数（0〜360） |
 | `grouser_height` | 実数 | m | `grousers > 0` で必須 | リムの外へ出る高さ h（正） |
 | `grouser_thickness` | 実数 | m | `grousers > 0` で必須 | 周方向の厚さ t（正、`radius` 未満） |
@@ -305,7 +306,8 @@ level-set 剛体（`GRAINLS1` の形状ファイル）のときだけ指定で�
   `width > 0` の y では `width + 4 × 最大半径` より大きくします（JKR で車輪にも付着するときは引き離し距離の 2 倍を加えます）。
   球集合では最大の代理球の半径も同じ条件を満たす必要があります。
   level-set ではさらに、形状の外接半径の最大値を B（等価半径を 1 とした無次元値）、最大等価半径を r として、
-  上の「4 × 最大半径」の部分を `r × max(4B, 2(B + search_margin))` に置き換えた条件も満たす必要があります。
+  上の「4 × 最大半径」の部分を `r × max(4B, 2(B + m))` に置き換えた条件も満たす必要があります。
+  m は `wheel.levelset_search_margin`、省略時は `levelset.search_margin` です。
 - 床があるときは、開始時の車輪（グローサーを含む）が床から離れている必要があります。計算の途中で車輪が床に届いてもエラーで止まります。
   車輪と床の接触はありません。
 - 車輪の y 方向の移動と傾きはありません。

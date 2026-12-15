@@ -46,6 +46,9 @@ Level-set grains use the measured mesh's signed-distance grid. Run them on one M
 Check the solver's late-contact count and largest offset relative to the grain radius. When those
 affect wheel loads, compare a shorter surface-node spacing (`grain models levelset --spacing`) from
 the same initial input in a separate directory. A checkpoint binds the original shape files.
+To test a wider search for rim and grouser contacts alone, set `levelset_search_margin = 0.05`
+in `[wheel]`. It defaults to `levelset.search_margin` (0.02). Start each variant from the same
+wheel-less bed. A checkpoint with a wheel also binds the wheel's margin.
 Unknown keys and inconsistent model parameters are errors, diagnosed by the Fortran reader.
 
 The 30-sphere template uses R=35 µm, 240×240 µm, g=1.62 m/s², dt=1e-7 s,

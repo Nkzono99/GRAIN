@@ -76,6 +76,7 @@ make install INSTALL_PROFILE=generic PREFIX="$PWD/.venv"
   24 形状を 2 姿勢、3 種の接触位置で比べるには、同じ形状ファイルを使って
   `python validation/levelset-wheel/impacts.py work/apollo-levelset .venv/bin/grain-sim > work/impacts.csv`
   を実行します。`-j N` で 1 スレッドの計算を最大 N 個同時に走らせます。
+  `--wheel-search-margin 0.05` は車輪の探索だけ、`--search-margin 0.05` は全体の探索の余白を変えます。
 - Python のテストが使う実行ファイルは `GRAIN_TEST_EXECUTABLE` で指定できます。
 - `tools/check_runops.py` は既存のディレクトリを使わないので、毎回新しい出力先を渡します。
 - 配布の検査は `python -m build --outdir build/package-dist` の後に `python tools/check_packaging.py build/package-dist` です。
