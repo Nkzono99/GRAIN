@@ -232,6 +232,7 @@ contains
     call reject(rolling//'vertical = "load"'//nl//'load = 1e-5'//nl//'mass = 0', 'positive')
     call reject(rolling//'load = 1e-5', 'vertical = "load"')
     call reject(rolling//'friction = -1', 'wheel.friction')
+    call reject(rolling//'levelset_search_margin = 0.05', 'requires level-set')
     call reject(rolling//'adhesion = false', 'requires an [adhesion]')
     call reject(bed//'[adhesion]'//nl//'pull_off_force = 1e-7'//nl//wheel//'adhesion = 1', 'boolean')
     call reject(rolling//'grousers = 4', 'wheel.grouser_height')

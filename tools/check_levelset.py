@@ -526,6 +526,50 @@ diagnostics_file="diagnostics.csv"
         self.assertTrue(all(r["contacts"] == 3 for r in rows))
         self.assertLess(rows[-1]["x_m"], 0.001)
         self.assertNoLateContacts("parallel")
+        # The sample at placement stands alone. Subsequent averages must
+        # include all five end-of-step reactions, even across the restart.
+        self.run_case("every-step", ["sphere.levelset"], steps=40, threads=2, extra=extra,
+                      **dict(case, wheel_interval=1))
+        samples = self.table(self.root / "every-step/wheel.csv")
+        self.assertEqual([r["step"] for r in samples], list(range(41)))
+        means = {k: k.replace("_mean_", "_") for k in rows[0] if "_mean_" in k}
+        self.assertEqual(len(means), 6)
+        for step, row in zip(range(0, 41, 5), rows):
+            window = samples[max(0, step - 4):step + 1]
+            for mean, value in means.items():
+                self.assertEqual(row[value], samples[step][value])
+                expected = math.fsum(s[value] for s in window) / len(window)
+                self.assertAlmostEqual(row[mean], expected, delta=1e-12 * max(1, abs(expected)))
+
+    def test_wheel_search_margin(self):
+        # Leave a gap in the surface samples at both poles. Both the floor
+        # and rim overlap the analytic sphere by 0.005. Only a wide search
+        # can reach a seed on either side of this deliberately sparse grid.
+        shape = levelset.sphere()
+        shape["nodes"] = shape["nodes"][np.abs(shape["nodes"][:, 2]) < 0.96]
+        levelset.write(self.root / "trimmed.levelset", shape)
+        for label, bed, wheel, expected in (
+                ("narrow", 0.02, "", []),
+                ("wide", 0.05, "", [-1, 0]),
+                ("rim", 0.02, "levelset_search_margin=0.05", [-1]),
+                ("floor", 0.05, "levelset_search_margin=0.02", [0])):
+            name = "margin-" + label
+            self.run_case(name, ["trimmed.levelset"], positions=[[20.0, 6.0, 0.995]],
+                          velocities=[[0.0, 0.0, 0.0]], omega=[[0.0, 0.0, 0.0]], steps=0, dt=1e-5,
+                          gravity="[0.0,0.0,0.0]", material=MATERIAL.format(young=1e5, e=1., mu=0.),
+                          domain="lengths=[40.0,12.0,0.0]\nperiodic_axes=['x','y']\nfloor_offset=0.0",
+                          extra=f"[levelset]\nsearch_margin={bed}\n[wheel]\nradius=4.0\nwidth=4.0\n"
+                                f"center=[20.0,6.0,5.99]\nspeed=0.0\nslip=0.0\n{wheel}")
+            contacts = self.table(self.root / name / "contacts.csv")
+            self.assertEqual(sorted(r["j"] for r in contacts), expected, label)
+
+        pos = [20.0, 6.0, 5.005]
+        override = "levelset_search_margin=0.05"
+        for label, shape, setting in (("clump", "sphere.clump", override),
+                                      ("zero", "sphere.levelset", "levelset_search_margin=0.0"),
+                                      ("large", "sphere.levelset", "levelset_search_margin=0.51")):
+            out = self.wheel_case("margin-" + label, pos, shape=shape, wheel=setting, success=False)
+            self.assertIn("wheel.levelset_search_margin", out)
 
     def test_wheel_placement_and_adhesion_switch(self):
         pos = [20.0, 6.0, 5.005]
@@ -533,6 +577,13 @@ diagnostics_file="diagnostics.csv"
         self.wheel_case("bare", pos, wheel=None, steps=5, extra=checkpoint)
         adhesion = '[adhesion]\nmodel="constant"\npull_off_force=2.0\n'
         self.wheel_case("placed", pos, steps=10, extra='[checkpoint]\nrestart="../bare/state.bin"')
+        # The override belongs to the wheel signature. It can be added with
+        # a new wheel but is fixed once its contact history has been saved.
+        self.wheel_case("placed-wide", pos, steps=10, wheel="levelset_search_margin=0.05",
+                        extra=checkpoint + 'restart="../bare/state.bin"')
+        out = self.wheel_case("placed-change", pos, steps=11, wheel="levelset_search_margin=0.03",
+                              extra='[checkpoint]\nrestart="../placed-wide/state.bin"', success=False)
+        self.assertIn("[wheel] settings differ", out)
         self.wheel_case("sticky", pos, steps=5, wheel="adhesion=true", extra=adhesion)
         self.wheel_case("dry", pos, steps=5, wheel="adhesion=false", extra=adhesion)
         start = [self.table(self.root / name / "wheel.csv")[0] for name in ("placed", "sticky", "dry")]

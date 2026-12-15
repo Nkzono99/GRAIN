@@ -19,7 +19,7 @@ from grain_dem.levelset import read_obj
 from grain_dem.regolith import resources
 
 
-def impact(executable, shape, orientation, apex, geometry, margin):
+def impact(executable, shape, orientation, apex, geometry, margin, wheel_margin):
     # The initial gap is measured from the mesh, independently of the sampled
     # surface used to seed the contact search. The TOML values are in SI.
     x, y, z = map(float, apex)
@@ -27,6 +27,7 @@ def impact(executable, shape, orientation, apex, geometry, margin):
     extent = 10. if geometry == "rim" else 11.5
     center = [(40 + x + offset)*1e-4, (20 + y)*1e-4, (3 + z + extent + 0.025)*1e-4]
     grousers = "" if geometry == "rim" else "grousers=8\ngrouser_height=1.5e-4\ngrouser_thickness=1e-4"
+    override = "" if wheel_margin is None else f"levelset_search_margin={wheel_margin}"
     cfg = f"""[run]
 steps=480
 dt=1e-6
@@ -58,6 +59,7 @@ speed=0.02
 slip=0.2
 vertical="fixed"
 {grousers}
+{override}
 [output]
 particles_file="particles.csv"
 wheel_file="wheel.csv"
@@ -81,7 +83,7 @@ wheel_interval=1
     return np.argmax(contacts > 0), force.max(), force.sum()*1e-6, contacts.max(), late, dropped
 
 
-def series(row, executable, shapes, margin):
+def series(row, executable, shapes, margin, wheel_margin):
     name = row["model"]
     shape = (shapes / (name + ".levelset")).resolve(strict=True)
     vertices, _ = read_obj(resources().joinpath(name, "particle_unit.obj"))
@@ -91,7 +93,7 @@ def series(row, executable, shapes, margin):
         points = vertices @ rotation(q).T
         apex = points[np.argmax(points[:, 2])]
         for geometry in ("rim", "plate", "edge"):
-            results.append((name, pose, geometry, *impact(executable, shape, q, apex, geometry, margin)))
+            results.append((name, pose, geometry, *impact(executable, shape, q, apex, geometry, margin, wheel_margin)))
     return results
 
 
@@ -101,6 +103,7 @@ if __name__ == "__main__":
     parser.add_argument("executable", type=Path, help="Path to grain-sim")
     parser.add_argument("-j", type=int, default=1, help="Number of simultaneous single-threaded solvers")
     parser.add_argument("--search-margin", type=float, help="Override levelset.search_margin")
+    parser.add_argument("--wheel-search-margin", type=float, help="Override only wheel.levelset_search_margin")
     args = parser.parse_args()
     executable = args.executable.resolve(strict=True)
     with Path(__file__).with_name("patch.csv").open() as f:
@@ -109,5 +112,6 @@ if __name__ == "__main__":
     writer.writerow(("shape", "pose", "geometry", "first_step", "peak_N", "impulse_Ns",
                      "max_contacts", "late", "off_grid"))
     with ThreadPoolExecutor(args.j) as pool:
-        for records in pool.map(lambda row: series(row, executable, args.shapes, args.search_margin), models):
+        for records in pool.map(lambda row: series(row, executable, args.shapes, args.search_margin,
+                                                   args.wheel_search_margin), models):
             writer.writerows(records)

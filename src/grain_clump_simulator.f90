@@ -135,12 +135,16 @@ contains
       error='[levelset] requires level-set (GRAINLS1) shape files.'
       return
     end if
+    if (.not. levelset .and. cfg%wheel_levelset_search_margin > 0) then
+      error='wheel.levelset_search_margin requires level-set (GRAINLS1) shape files.'
+      return
+    end if
 
     ! An unallocated actual argument omits the optional patches argument
     ! of the rigid checkpoint routines for sphere clumps.
     if (levelset) allocate(patches)
     lset=levelset_settings_t(cfg%levelset_patch_ratio,cfg%levelset_contact_radius_ratio,cfg%levelset_search_margin, &
-      cfg%levelset_list_skin)
+      cfg%levelset_list_skin,cfg%wheel_levelset_search_margin)
     bound=maxval(shapes%bound)
     ntotal=size(cfg%radii)
     if (cfg%deposition%mode/='explicit') ntotal=cfg%deposition%count
@@ -169,7 +173,7 @@ contains
       scale=cfg%radius
       if (size(cfg%radii)>0) scale=maxval(cfg%radii)
       if (levelset) then
-        envelope=scale*max(4*bound,2*(bound+lset%search_margin))
+        envelope=scale*max(4*bound,2*(bound+lset%wheel_margin()))
         radii_name='four bounding radii (or the larger search envelope).'
       else
         envelope=0

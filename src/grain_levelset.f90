@@ -74,6 +74,10 @@ module grain_levelset
     ! Node lists stay valid while the bodies of a pair move less than list_skin x the smaller
     ! radius relative to each other (0: scan every node of every pair each step).
     real(dp) :: list_skin = 0.01_dp
+    ! Zero inherits the grain/floor margin, including non-default values.
+    real(dp) :: wheel_search_margin = 0.0_dp
+  contains
+    procedure :: wheel_margin
   end type
 
   ! Nodes of a pair (j = 0: floor, j < 0: wheel part) that may become candidates, in the order of a full scan:
@@ -126,6 +130,12 @@ module grain_levelset
     integer(i64) :: lists_built = 0, lists_kept = 0
   end type
 contains
+  pure real(dp) function wheel_margin(self)
+    class(levelset_settings_t), intent(in) :: self
+    wheel_margin = self%search_margin
+    if (self%wheel_search_margin > 0) wheel_margin = self%wheel_search_margin
+  end function
+
   logical function is_levelset_file(path) result(yes)
     character(len=*), intent(in) :: path
     character(len=8) :: head
@@ -736,7 +746,7 @@ contains
     real(dp), allocatable :: cand(:,:), depth(:), found(:,:), found_depth(:), found_normal(:,:)
     integer, allocatable :: bucket_head(:), bucket_next(:), partner(:), grown(:), label(:)
     integer :: nbucket, offsets(3,27), ox, oy, oz, ncand
-    real(dp) :: s(3), cutoff, wheel_rot(3,3), cosine, sine
+    real(dp) :: s(3), cutoff, wheel_rot(3,3), cosine, sine, wheel_search
     integer :: i, j, k, shift(3), nold, neighbors(27), count_cells, cell_id, count_pairs, slot
     integer(i64) :: key(3)
     logical :: lists
@@ -750,6 +760,7 @@ contains
         end do
       end do
     end do
+    wheel_search = settings%wheel_margin()
     if (domain%wheel%enabled) then
       cosine = cos(domain%wheel%angle)
       sine = sin(domain%wheel%angle)
@@ -828,7 +839,7 @@ contains
       integer :: part, image(3)
       real(dp) :: reach, distance, normal(3), centre(3)
       logical :: active
-      reach = bound(i)+settings%search_margin*bodies%radius(i)
+      reach = bound(i)+wheel_search*bodies%radius(i)
       if (.not. wheel_near(domain%wheel, domain%lengths, domain%periodic, bodies%position(:,i), reach)) return
       do part = 1, wheel_parts(domain%wheel)
         call wheel_part_geometry(domain%wheel, domain%lengths, domain%periodic, part, bodies%position(:,i), &
@@ -855,6 +866,7 @@ contains
       integer :: c, d, m, l, k, nfound, o, cell(3), li
       logical :: seed, changed, ok
       eps = settings%search_margin*bodies%radius(i)
+      if (j < 0) eps = wheel_search*bodies%radius(i)
       link = settings%patch_ratio*bodies%radius(i)
       near = shapes(shape_id(i))%spacing*bodies%radius(i)
       if (j > 0) then

@@ -53,6 +53,8 @@ module grain_config
     ! wheel_signature, so a bed checkpoint without a wheel can receive one.
     character(len=:), allocatable :: wheel_file, wheel_signature
     integer :: wheel_interval = 1000
+    ! Optional [wheel] override. Zero in memory inherits [levelset] search_margin.
+    real(dp) :: wheel_levelset_search_margin = 0.0_dp
     ! checkpoint.resume: "off" or "auto". read_config sets resuming when "auto" finds
     ! checkpoint.file; restart_file then names that file.
     character(len=4) :: resume = 'off'
@@ -730,9 +732,9 @@ contains
     integer :: stat
     call get_section(table,'wheel',section,error)
     if (allocated(error)) return
-    call check_keys(section,[character(len=20) :: 'radius','width','center','speed','slip','angular_velocity', &
+    call check_keys(section,[character(len=24) :: 'radius','width','center','speed','slip','angular_velocity', &
       'start_time','ramp_time','vertical','load','mass','friction','adhesion','grousers','grouser_height', &
-      'grouser_thickness','initial_angle'],'wheel.',error)
+      'grouser_thickness','initial_angle','levelset_search_margin'],'wheel.',error)
     if (allocated(error)) return
     if (config%contact%normal == 'none') then
       error = '[wheel] requires an active contact.normal model.'
@@ -744,6 +746,19 @@ contains
       error = '[wheel] cannot be combined with [tribocharging].'
     end if
     if (allocated(error)) return
+    if (section%has_key('levelset_search_margin')) then
+      call read_real(section,'levelset_search_margin','wheel.levelset_search_margin', &
+        config%wheel_levelset_search_margin,error)
+      if (allocated(error)) return
+      if (len(config%shape_file) == 0 .and. size(config%shape_files) == 0) then
+        error = 'wheel.levelset_search_margin requires level-set (GRAINLS1) shape files.'
+      else if (config%wheel_levelset_search_margin <= 0) then
+        error = 'wheel.levelset_search_margin must be positive.'
+      else if (config%levelset_contact_radius_ratio < 2*config%wheel_levelset_search_margin) then
+        error = 'levelset.contact_radius_ratio must be at least twice wheel.levelset_search_margin.'
+      end if
+      if (allocated(error)) return
+    end if
     associate (w => config%domain%wheel)
       call read_real(section,'radius','wheel.radius',w%radius,error)
       call read_vector(section,'center','wheel.center',w%initial_center,error)
