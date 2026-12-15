@@ -865,7 +865,13 @@ contains
       ! Neighbouring nodes lie about one spacing apart; distinct minima closer than a quarter
       ! of it are one contact.
       merge = 0.25_dp*near
-      near = 1.5_dp*near
+      ! The wheel contributes no samples of its own. Keep more starting
+      ! points so a neighbouring peak cannot hide the onset of contact.
+      if (j < 0) then
+        near = 0.5_dp*near
+      else
+        near = 1.5_dp*near
+      end if
       ncand = 0
       skin = settings%list_skin*bodies%radius(i)
       if (j > 0) skin = settings%list_skin*min(bodies%radius(i), bodies%radius(j))
@@ -1486,6 +1492,7 @@ contains
       real(dp), intent(inout) :: x(3)
       real(dp), intent(out) :: phi, grad(3), normal(3)
       logical, intent(out) :: ok
+      real(dp), parameter :: cosine_tolerance = 1e-8_dp
       real(dp) :: r, alpha, distance, q(3), g(3), trial(3), nt(3), pt, gt(3), dx(3), curvature
       integer :: iteration, back
       logical :: active, exposed, accepted, inside
@@ -1498,7 +1505,8 @@ contains
       phi = r*phi
       grad = matmul(rot(:,:,i), g)
       alpha = r
-      iterations: do iteration = 1, 30
+      ! Nearly flat ridges may need more than a hundred projected steps.
+      iterations: do iteration = 1, 250
         accepted = .false.
         do back = 1, 12
           trial = x-alpha*grad
@@ -1536,7 +1544,13 @@ contains
       if (part == 1 .and. normal(2) == 0) then
         if (under_grouser(domain%wheel, x-s)) active = .false.
       end if
-      if (.not. active .or. dot_product(grad, normal) >= 0) phi = 0
+      ! A step limit or failed line search can leave many starts on the
+      ! slope of one minimum. At a stationary point the negative gradient
+      ! must align with the projection normal, also at edges and corners.
+      if (.not. active) phi = 0
+      if (phi < 0) then
+        if (dot_product(grad, normal) >= -(1-cosine_tolerance)*norm2(grad)) phi = 0
+      end if
     end subroutine
 
     ! A spline interpolating a distance field need not have unit gradient.

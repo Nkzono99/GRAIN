@@ -5,7 +5,7 @@
     check_levelset.py GRAIN_SIM SHAPES_DIR [unittest options]
 
 SHAPES_DIR holds GRAINLS1 files of the bundled models (``grain models levelset all --output DIR``);
-compact-01, elongated-04 and flat-01 are used. The level-set sphere is built here (numpy only).
+compact-01, elongated-04, flat-01 and flat-06 are used. The level-set sphere is built here (numpy only).
 """
 import csv
 import math
@@ -20,7 +20,7 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
-from grain_dem import levelset  # noqa: E402
+from grain_dem import levelset, regolith  # noqa: E402
 
 EXE = Path(sys.argv.pop(1)).resolve()
 SHAPES = Path(sys.argv.pop(1)).resolve()
@@ -339,6 +339,7 @@ diagnostics_file="diagnostics.csv"
                                     env=dict(os.environ, OMP_NUM_THREADS=str(threads), OMP_DYNAMIC="FALSE"))
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("dropped for leaving a distance grid: 0", result.stdout)
+            self.assertIn("found late (force from an offset): 0,", result.stdout)
             rows = self.table(directory / "wheel.csv")
             self.assertEqual(rows[0]["contacts"], 0)
             self.assertTrue(any(r["contacts"] and r["omega_rad_s"] > 0 and r["fz_n"] > 0 for r in rows))
@@ -347,6 +348,36 @@ diagnostics_file="diagnostics.csv"
         for name in ("particles.csv", "particles.csv.shapes.csv", "contacts.csv", "wheel.csv",
                      "summary.json", "diagnostics.csv"):
             self.assertEqual((reference / name).read_bytes(), (self.root / "example" / name).read_bytes(), name)
+
+    def test_wheel_minima_on_flat_grain(self):
+        # Two frozen poses from the flat-06 impact. Independent minimization
+        # of the spline on the rim finds one or two distinct minima. Stopping
+        # after 30 iterations counted unfinished searches as extra contacts.
+        shape = levelset.read(SHAPES / "flat-06.levelset")
+        v, f = levelset.read_obj(regolith.resources().joinpath("flat-06", "particle_unit.obj"))
+        shape["spacing"] = 0.0125
+        shape["nodes"], _ = levelset.surface_nodes(v, f, shape["spacing"])
+        levelset.write(self.root / "ridge.levelset", shape)
+        poses = [
+            ([0.999999007611947, -0.0002420146446515, -0.0013877379832774, 1.96805111860e-5],
+             [19.907825512688, 6.032606787287, 13.824080097530],
+             [[19.87632365, 6.03469014, 3.82412972]]),
+            ([0.999998792027349, -0.0002761091357467, -0.0015294812061415, 1.98702861307e-5],
+             [19.908372215975, 6.032588389598, 13.823088530032],
+             [[19.87615874, 6.03472231, 3.82314042], [19.89851158, 5.98081178, 3.82309339]]),
+        ]
+        for q, centre, minima in poses:
+            name = f"ridge-{len(minima)}"
+            self.run_case(name, ["ridge.levelset"], positions=[[20.0, 6.0, 3.0]], orientations=[q],
+                          velocities=[[0.0, 0.0, 0.0]], omega=[[0.0, 0.0, 0.0]], steps=0, dt=1e-5,
+                          gravity="[0.0,0.0,0.0]", material=MATERIAL.format(young=1e5, e=1., mu=0.),
+                          domain='lengths=[40.0,12.0,0.0]\nperiodic_axes=["x","y"]',
+                          extra=f'[wheel]\nradius=10.0\nwidth=6.0\ncenter={centre}\nspeed=0.0\nslip=0.0\nvertical="fixed"')
+            contacts = self.table(self.root / name / "contacts.csv")
+            self.assertEqual(len(contacts), len(minima), name)
+            self.assertTrue(all(p["j"] == -1 for p in contacts))
+            xyz = sorted([p[k] for k in ("x_m", "y_m", "z_m")] for p in contacts)
+            np.testing.assert_allclose(xyz, minima, atol=1e-5, rtol=0)
 
     def test_wheel_rim_sides_edges_and_plates(self):
         # Each centre is 0.995 from the closest part. Use the one-bead

@@ -56,7 +56,7 @@ jobs:
           python -m pip install '.[shapes]'
           python -m unittest discover -s test/python -p test_regolith.py -v
           python -m unittest discover -s test/python -p test_levelset.py -v
-          for shape in compact-01 elongated-04 flat-01; do
+          for shape in compact-01 elongated-04 flat-01 flat-06; do
             grain models levelset "$shape" --output build/levelset-checks
           done
           python tools/check_levelset.py "$PWD/build/python-tests/bin/grain-sim" build/levelset-checks -v

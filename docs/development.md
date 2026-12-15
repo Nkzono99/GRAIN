@@ -73,6 +73,9 @@ make install INSTALL_PROFILE=generic PREFIX="$PWD/.venv"
 - `tools/check_cli.py` は Python の標準ライブラリだけで動き、一時ディレクトリで実際の実行ファイルを起動します。
 - 計算ノードでの実測形状と車輪の検査には、[距離場の作成](guide/levelset-bodies.md#形状ファイルを作る)の後で
   `python tools/check_levelset.py .venv/bin/grain-sim work/apollo-levelset -v` を実行します。
+  24 形状を 2 姿勢、3 種の接触位置で比べるには、同じ形状ファイルを使って
+  `python validation/levelset-wheel/impacts.py work/apollo-levelset .venv/bin/grain-sim > work/impacts.csv`
+  を実行します。`-j N` で 1 スレッドの計算を最大 N 個同時に走らせます。
 - Python のテストが使う実行ファイルは `GRAIN_TEST_EXECUTABLE` で指定できます。
 - `tools/check_runops.py` は既存のディレクトリを使わないので、毎回新しい出力先を渡します。
 - 配布の検査は `python -m build --outdir build/package-dist` の後に `python tools/check_packaging.py build/package-dist` です。
