@@ -5,7 +5,7 @@ module grain_sphere_simulator
   use grain_mpi, only: mpi_rank, mpi_size, sync_mpi
   use grain_config, only: config_t
   use grain_particles, only: particles_t, initialize_particles, set_radii
-  use grain_integrator, only: step_gravity, step_dem
+  use grain_integrator, only: step_gravity, step_dem, dem_workspace_t
   use grain_domain, only: domain_t, wrap_particles
   use grain_vibration, only: box_motion, vibration_end
   use grain_contact_types, only: contacts_t
@@ -26,6 +26,7 @@ contains
     character(len=:), allocatable, intent(out) :: error
     type(particles_t) :: particles
     type(contacts_t) :: contacts
+    type(dem_workspace_t) :: workspace
     type(contact_model_t) :: model
     type(deposition_state_t) :: deposition
     type(tribocharging_t) :: charging_state
@@ -212,7 +213,7 @@ contains
         call step_gravity(particles, old_gravity, config%dt, moving_domain%gravity)
         call wrap_particles(particles, config%domain, error)
       else
-        call step_dem(particles, moving_domain, model, contacts, config%dt, error)
+        call step_dem(particles, moving_domain, model, contacts, config%dt, error, workspace)
       end if
       if (allocated(error)) return
       if (charging) call tribocharge_step(charging_state, step, particles, contacts, config%domain, error)
