@@ -16,3 +16,6 @@ __pycache__/
 
 # gfortran preprocessor output written by editor linters
 *.i90
+
+# Local VS Code settings (managed per user)
+.vscode/

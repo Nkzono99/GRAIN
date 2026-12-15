@@ -29,7 +29,10 @@ Choose modules from the actual environment. Use `runo doctor` to confirm entry-p
 the native executable, and deployed skill links. Do not expect a released PyPI GRAIN package.
 
 `runo case new NAME --simulator grain` writes the same full input as `grain init`.
-Set the case job to one process/thread/core, a verified partition and an appropriate walltime.
+Set the case job to one process, a verified partition and an appropriate walltime.
+One thread and core is enough for the 30-sphere template; for large particle or contact counts raise
+`threads` and `cores` together and check that the job exports the same `OMP_NUM_THREADS`
+(the solver runs one thread when it is unset).
 The 30-sphere pilot took 7–9 minutes per case on SysB; allow margin, then refine from actual logs.
 For a quick integration check use a small explicit trajectory or a reduced step limit.
 The latter is expected to report `max_steps`, not a settled packing.
@@ -47,8 +50,7 @@ Output filenames are managed by the adapter; customize cadence and physical sett
 Missing/malformed summary, missing final particles, or `max_steps` are adapter failures.
 `converged`/`geometry_converged` require the matching stopping scope; explicit `completed`
 requires the requested step count. Use `runo sync` and `runo status` for run state and
-`work/summary.json` for the solver's stop reason. runops 2.9 removed `runo summarize`;
-the adapter's Python `summarize()` still retains `solver_status` alongside runops status.
+`work/summary.json` for the solver's stop reason.
 Progress is cumulative steps toward the upper limit; settling can terminate early, so its ETA
 is an upper-limit estimate, not a prediction of convergence time.
 
