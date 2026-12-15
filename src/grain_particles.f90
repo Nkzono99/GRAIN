@@ -14,9 +14,6 @@ module grain_particles
     ! Optional conservative broad-phase mask indexed by owner, rebuilt as
     ! bodies move. False entries must guarantee disjoint contact envelopes.
     logical, allocatable :: owner_neighbors(:,:)
-    ! Padded neighbours of rigid beads. Row i stores higher-index partners
-    ! in (1:count,i); (0,i) holds count, or -1 to use the full stencil.
-    integer, allocatable :: bead_pairs(:,:)
     ! Optional body radius indexed by owner (rigid clumps: equivalent radius scale).
     real(dp), allocatable :: owner_radius(:)
     integer(i64), allocatable :: image(:, :)

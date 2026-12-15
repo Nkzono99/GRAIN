@@ -1,9 +1,9 @@
 ! SPDX-License-Identifier: MPL-2.0
 program test_contact_geometry
   use grain_kinds, only: dp, i64, pi
-  use grain_particles, only: particles_t, initialize_particles
+  use grain_particles, only: particles_t, initialize_particles, append_particle
   use grain_domain, only: domain_t, wrap_particles
-  use grain_cells, only: cells_t, neighbor_cells, refresh_bead_pairs
+  use grain_cells, only: cells_t, neighbor_cells
   use grain_contacts, only: contacts_t, rebuild_contacts, mdr_spring_count
   use grain_contact_force, only: contact_model_t, update_forces
   use grain_integrator, only: step_dem
@@ -13,7 +13,8 @@ program test_contact_geometry
 
   call cells_against_brute_force()
   call stencil_order()
-  call bead_lists_against_stencil()
+  call neighbor_lists_against_stencil()
+  call invalidate_neighbors()
   call forces_and_history()
   call mdr_history_rebuild()
   call corrector_geometry()
@@ -82,15 +83,14 @@ contains
     end do
   end subroutine cells_against_brute_force
 
-  subroutine bead_lists_against_stencil()
+  subroutine neighbor_lists_against_stencil()
     ! Two y cells, a longer periodic x axis, nonperiodic z, same-owner
     ! exclusions and a dense group that must fall back to the full search.
     integer, parameter :: n = 84
-    type(particles_t) :: p, direct
+    type(particles_t) :: p
     type(domain_t) :: d
     type(contacts_t) :: cached, full
     real(dp) :: x(3,n), zero(3,n)
-    real(dp), allocatable :: reference(:,:)
     integer :: i, step
     character(len=:), allocatable :: error
 
@@ -110,6 +110,7 @@ contains
     p%owner = [((i+1)/2, i=1,n)]
     p%owner(n) = n
     p%radius(:n-2) = [(0.7_dp+0.1_dp*mod(i,4), i=1,n-2)]
+    allocate(cached%neighbors)
     do step = 0, 12
       if (step > 0) then
         p%position(1,:) = p%position(1,:)+0.08_dp
@@ -117,17 +118,15 @@ contains
         call wrap_particles(p, d, error)
         call no_error(error)
       end if
-      call refresh_bead_pairs(p, d, reference, error)
-      call no_error(error)
-      call check(any(p%bead_pairs(0,:) < 0), 'crowded row uses full search')
-      call check(p%bead_pairs(0,n-1) == 1, 'seam candidate in Verlet list')
-      if (step == 1) call close_to(reference(1,n-1), x(1,n-1), 0.0_dp, 'list survives seam crossing')
-      if (step == 2) call close_to(reference(1,n-1), p%position(1,n-1), 0.0_dp, 'list rebuilt after motion')
-      direct = p
-      deallocate(direct%bead_pairs)
-      call rebuild_contacts(direct, d, full, error)
-      call no_error(error)
       call rebuild_contacts(p, d, cached, error)
+      call no_error(error)
+      call check(any(cached%neighbors%partner(0,:) < 0), 'crowded row uses full search')
+      call check(cached%neighbors%partner(0,n-1) == 1, 'seam candidate in Verlet list')
+      if (step == 1) call close_to(cached%neighbors%position(1,n-1), x(1,n-1), 0.0_dp, &
+        'list survives seam crossing')
+      if (step == 2) call close_to(cached%neighbors%position(1,n-1), p%position(1,n-1), 0.0_dp, &
+        'list rebuilt after motion')
+      call rebuild_contacts(p, d, full, error)
       call no_error(error)
       if (step == 1) call check(cached%row(n) == cached%row(n-1)+1, 'contact formed during reuse')
       call check(full%n == cached%n .and. all(full%row == cached%row), 'same CSR with bead lists')
@@ -137,7 +136,52 @@ contains
         call close_to(full%item(i)%overlap, cached%item(i)%overlap, 0.0_dp, 'same overlap with bead lists')
       end do
     end do
-  end subroutine bead_lists_against_stencil
+  end subroutine neighbor_lists_against_stencil
+
+  subroutine invalidate_neighbors()
+    ! No centre moves in this test. Sizes, rigid owners, periodic box and
+    ! insertion can nevertheless change which pairs need to be searched.
+    type(particles_t) :: p
+    type(domain_t) :: d
+    type(contacts_t) :: c
+    real(dp) :: x(3,3), zero(3,3)
+    character(len=:), allocatable :: error
+
+    d%periodic(1) = .true.
+    d%lengths(1) = 8
+    zero = 0
+    x = 0
+    x(1,:) = [0.15_dp, 2.45_dp, 5.4_dp]
+    call initialize_particles(p, 1.0_dp, 1.0_dp, x, zero, zero)
+    allocate(c%neighbors)
+    call rebuild_contacts(p, d, c, error)
+    call no_error(error)
+    call check(c%neighbors%complete .and. c%n == 0, 'sparse complete list')
+    p%radius(2) = 1.5_dp
+    call rebuild_contacts(p, d, c, error)
+    call no_error(error)
+    call check(c%n == 1, 'radius change')
+    p%owner = [1,1,2]
+    call rebuild_contacts(p, d, c, error)
+    call no_error(error)
+    call check(c%n == 0, 'same owner after grouping')
+    p%owner(2) = 2
+    call rebuild_contacts(p, d, c, error)
+    call no_error(error)
+    call check(c%n == 1, 'changed owner')
+    d%lengths(1) = 7
+    call rebuild_contacts(p, d, c, error)
+    call no_error(error)
+    call check(c%n == 2, 'shorter periodic box')
+    deallocate(p%owner)
+    call append_particle(p, 1.0_dp, 1.0_dp, [0.15_dp,1.85_dp,0.0_dp], zero(:,1))
+    call rebuild_contacts(p, d, c, error)
+    call no_error(error)
+    call check(c%n == 3, 'appended sphere')
+    call rebuild_contacts(p, d, c, error, work=0.01_dp, young=1e4_dp, wall_young=1e4_dp)
+    call no_error(error)
+    call check(.not. allocated(c%neighbors), 'JKR needs the extended stencil')
+  end subroutine invalidate_neighbors
 
   subroutine mdr_history_rebuild()
     type(particles_t) :: p

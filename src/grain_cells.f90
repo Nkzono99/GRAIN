@@ -2,13 +2,14 @@
 module grain_cells
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use grain_kinds, only: dp, i64
+  use grain_contact_types, only: neighbor_list_t
   use grain_particles, only: particles_t
   use grain_domain, only: domain_t, minimum_image
   use grain_parallel, only: worker_count
   implicit none
   private
   public :: cells_t, build_cells, neighbor_cells, estimate_stencil_work
-  public :: refresh_bead_pairs, order_bead_pairs
+  public :: refresh_neighbors, order_neighbors
   integer, parameter :: pair_capacity = 12
 
   type :: cells_t
@@ -17,12 +18,14 @@ module grain_cells
     integer, allocatable :: head(:), next(:), index(:, :)
   end type cells_t
 contains
-  subroutine build_cells(particles, domain, cells, error, extra_range)
+  subroutine build_cells(particles, domain, cells, error, extra_range, index_only)
     type(particles_t), intent(in) :: particles
     type(domain_t), intent(in) :: domain
     type(cells_t), intent(out) :: cells
     character(len=:), allocatable, intent(out) :: error
     real(dp), intent(in), optional :: extra_range
+    logical, intent(in), optional :: index_only
+    logical :: link_cells
     real(dp) :: cutoff, span(3), requested
     integer :: n, budget, axis, i, cell, workers
 
@@ -56,18 +59,26 @@ contains
     do axis = 1, 3
       if (domain%periodic(axis)) cells%width(axis) = span(axis)/real(cells%count(axis), dp)
     end do
-    allocate(cells%head(product(cells%count)), source=0)
-    allocate(cells%next(n))
+    ! With complete Verlet rows only the current cell coordinates are
+    ! needed for sorting. Avoid building the large ordered linked lists.
+    link_cells = .true.
+    if (present(index_only)) link_cells = .not. index_only
+    if (link_cells) then
+      allocate(cells%head(product(cells%count)), source=0)
+      allocate(cells%next(n))
+    end if
     allocate(cells%index(3, n))
     workers = worker_count(n, 2048)
     ! Store each particle's cell in next until the ordered link pass.
-    !$omp parallel do default(none) if(workers > 1) num_threads(workers) schedule(static) shared(n, cells, particles)
+    !$omp parallel do default(none) if(workers > 1) num_threads(workers) schedule(static) &
+    !$omp& shared(n, cells, particles, link_cells)
     do i = 1, n
       cells%index(:, i) = 1 + int((particles%position(:, i)-cells%origin) / cells%width)
       cells%index(:, i) = max(1, min(cells%count, cells%index(:, i)))
-      cells%next(i) = flatten(cells%index(:, i), cells%count)
+      if (link_cells) cells%next(i) = flatten(cells%index(:, i), cells%count)
     end do
     !$omp end parallel do
+    if (.not. link_cells) return
     do i = 1, n
       cell = cells%next(i)
       ! Prepending in index order keeps each list in descending index order.
@@ -76,77 +87,112 @@ contains
     end do
   end subroutine build_cells
 
-  ! Verlet list for a rigid bead layout. initialize_particles drops it on
-  ! insertion. Radii, owners and the domain stay fixed between insertions.
-  subroutine refresh_bead_pairs(beads, domain, reference, error)
-    type(particles_t), intent(inout) :: beads
+  ! A cached row is conservative while each sphere has moved at most
+  ! 0.45 skin on the periodic torus. Check the geometry and rigid ownership
+  ! as well, including after insertion, a radius change or a restart.
+  logical function reusable(p, domain, list) result(ok)
+    type(particles_t), intent(in) :: p
     type(domain_t), intent(in) :: domain
-    real(dp), allocatable, intent(inout) :: reference(:,:)
-    character(len=:), allocatable, intent(out) :: error
-    type(cells_t) :: wide
-    integer :: n, i, j, axis, cell, nearby(27), ncell, shift(3), count, workers
-    integer(i64) :: key(3)
-    real(dp) :: skin, d(3), cutoff
+    type(neighbor_list_t), intent(in) :: list
+    integer :: i, axis, workers, n
+    real(dp) :: d(3)
     logical :: moved
 
-    n = size(beads%id)
+    ok = .false.
+    if (.not. allocated(list%partner)) return
+    n = size(p%id)
+    if (size(list%partner,2) /= n) return
+    if (allocated(list%owner) .neqv. allocated(p%owner)) return
+    if (any(list%periodic .neqv. domain%periodic)) return
+    if (any(list%lengths /= domain%lengths)) return
     workers = worker_count(n, 512)
-    skin = 0.25_dp*maxval(beads%radius)
-    if (allocated(beads%bead_pairs)) then
-      ! With displacement <= 0.45 skin per bead (on the periodic torus),
-      ! every current contact was within the padded cutoff at construction.
-      moved = .false.
-      !$omp parallel do default(none) if(workers > 1) num_threads(workers) schedule(static) &
-      !$omp& shared(beads, domain, reference, skin, n) private(d, axis) reduction(.or.:moved)
-      do i = 1, n
-        d = abs(beads%position(:,i)-reference(:,i))
-        do axis = 1, 3
-          if (domain%periodic(axis)) d(axis) = min(d(axis), domain%lengths(axis)-d(axis))
-        end do
-        if (sum(d*d) > (0.45_dp*skin)**2) moved = .true.
+    moved = .false.
+    !$omp parallel do default(none) if(workers > 1) num_threads(workers) schedule(static) &
+    !$omp& shared(p, domain, list, n) private(d, axis) reduction(.or.:moved)
+    do i = 1, n
+      if (allocated(p%owner)) then
+        if (list%owner(i) /= p%owner(i)) moved = .true.
+      end if
+      if (p%radius(i) /= list%radius(i)) moved = .true.
+      d = abs(p%position(:,i)-list%position(:,i))
+      do axis = 1, 3
+        if (domain%periodic(axis)) d(axis) = min(d(axis), domain%lengths(axis)-d(axis))
       end do
-      !$omp end parallel do
-      if (.not. moved) return
-    else
-      allocate(beads%bead_pairs(0:pair_capacity,n))
-    end if
+      if (sum(d*d) > (0.45_dp*list%skin)**2) moved = .true.
+    end do
+    !$omp end parallel do
+    ok = .not. moved
+  end function
 
-    call build_cells(beads, domain, wide, error, skin)
+  subroutine refresh_neighbors(p, domain, list, error)
+    type(particles_t), intent(in) :: p
+    type(domain_t), intent(in) :: domain
+    type(neighbor_list_t), intent(inout) :: list
+    character(len=:), allocatable, intent(out) :: error
+    type(cells_t) :: wide
+    integer :: n, i, j, cell, nearby(27), ncell, shift(3), count, workers
+    integer(i64) :: key(3)
+    real(dp) :: d(3), cutoff
+    logical :: complete, same_owner
+
+    if (reusable(p, domain, list)) return
+    n = size(p%id)
+    list%skin = 0.25_dp*maxval(p%radius)
+    call build_cells(p, domain, wide, error, list%skin)
     if (allocated(error)) return
-    reference = beads%position
+    if (allocated(list%partner)) then
+      if (size(list%partner,2) /= n) deallocate(list%partner)
+    end if
+    if (.not. allocated(list%partner)) allocate(list%partner(0:pair_capacity,n))
+    if (allocated(p%owner)) then
+      list%owner = p%owner
+    else if (allocated(list%owner)) then
+      deallocate(list%owner)
+    end if
+    list%position = p%position
+    list%radius = p%radius
+    list%lengths = domain%lengths
+    list%periodic = domain%periodic
+    workers = worker_count(n, 512)
+    complete = .true.
     !$omp parallel do default(none) if(workers > 1) num_threads(workers) schedule(dynamic,128) &
-    !$omp& shared(beads, domain, wide, skin, n) private(j, shift, key, d, cutoff, cell, nearby, ncell, count)
+    !$omp& shared(p, list, domain, wide, n) reduction(.and.:complete) &
+    !$omp& private(j, shift, key, d, cutoff, cell, nearby, ncell, count, same_owner)
     do i = 1, n
       count = 0
       call neighbor_cells(wide, domain, i, nearby, ncell)
       stencil: do cell = 1, ncell
         j = wide%head(nearby(cell))
         do while (j > i)
-          if (beads%owner(i) /= beads%owner(j)) then
-            call minimum_image(beads, domain, i, j, d, shift, key)
-            cutoff = beads%radius(i)+beads%radius(j)+skin
+          same_owner = .false.
+          if (allocated(p%owner)) same_owner = p%owner(i) == p%owner(j)
+          if (.not. same_owner) then
+            call minimum_image(p, domain, i, j, d, shift, key)
+            cutoff = p%radius(i)+p%radius(j)+list%skin
             if (sum(d*d) <= cutoff**2) then
               if (count == pair_capacity) then
                 ! Bound memory for polydisperse and crowded beds. This row
                 ! will search the normal cells, never a truncated list.
+                complete = .false.
                 count = -1
                 exit stencil
               end if
               count = count+1
-              beads%bead_pairs(count,i) = j
+              list%partner(count,i) = j
             end if
           end if
           j = wide%next(j)
         end do
       end do stencil
-      beads%bead_pairs(0,i) = count
+      list%partner(0,i) = count
     end do
     !$omp end parallel do
-  end subroutine refresh_bead_pairs
+    list%complete = complete
+  end subroutine refresh_neighbors
 
   ! Match neighbor_cells in the CURRENT unpadded cells, including at a
   ! periodic seam. x runs fastest, then y then z. Within a cell j decreases.
-  pure subroutine order_bead_pairs(cells, domain, i, partners, n)
+  pure subroutine order_neighbors(cells, domain, i, partners, n)
     type(cells_t), intent(in) :: cells
     type(domain_t), intent(in) :: domain
     integer, intent(in) :: i, n
@@ -172,7 +218,7 @@ contains
       rank(slot) = r
       partners(slot) = j
     end do
-  end subroutine order_bead_pairs
+  end subroutine order_neighbors
 
   subroutine neighbor_cells(cells, domain, particle, neighbors, n)
     type(cells_t), intent(in) :: cells

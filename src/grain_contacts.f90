@@ -5,7 +5,7 @@ module grain_contacts
   use grain_particles, only: particles_t
   use grain_domain, only: domain_t, minimum_image
   use grain_walls, only: plane_distance
-  use grain_cells, only: cells_t, build_cells, neighbor_cells, estimate_stencil_work, order_bead_pairs
+  use grain_cells, only: cells_t, build_cells, neighbor_cells, estimate_stencil_work, order_neighbors, refresh_neighbors
   use grain_adhesion, only: jkr_gap
   use grain_parallel, only: worker_count, partition_rows
   use grain_mpi, only: mpi_size, mpi_rank, mpi_rows, gather_mpi_pairs, contact_owner
@@ -36,7 +36,7 @@ contains
     integer(i64), allocatable :: search_work(:)
     real(dp) :: search_gap, adhesion_work, wheel_adhesion_work
     integer :: n, status
-    logical :: move_springs
+    logical :: move_springs, index_only
 
     adhesion_work = 0.0_dp
     if (present(work)) adhesion_work = work
@@ -44,9 +44,23 @@ contains
     if (present(wheel_work)) wheel_adhesion_work = wheel_work
     search_gap = 0.0_dp
     if (adhesion_work > 0) search_gap = jkr_gap(maxval(particles%radius)/2, young, adhesion_work)
-    call build_cells(particles, domain, cells, error, search_gap)
-    if (allocated(error)) return
     n = size(particles%id)
+    index_only = .false.
+    ! Lists start to pay off on large single-rank beds. The regular
+    ! stencil also handles long-range JKR contacts, MPI work estimates and
+    ! the small-clump mask. A preallocated list opts a small bed in, too.
+    if (mpi_size == 1 .and. adhesion_work <= 0 .and. .not. allocated(particles%owner_neighbors) .and. &
+        (n >= 2048 .or. allocated(contacts%neighbors))) then
+      call move_alloc(contacts%neighbors, old%neighbors)
+      if (.not. allocated(old%neighbors)) allocate(old%neighbors)
+      call refresh_neighbors(particles, domain, old%neighbors, error)
+      if (allocated(error)) return
+      index_only = old%neighbors%complete
+    else if (allocated(contacts%neighbors)) then
+      deallocate(contacts%neighbors)
+    end if
+    call build_cells(particles, domain, cells, error, search_gap, index_only)
+    if (allocated(error)) return
     ! MPI ranks need a static work estimate. Within one rank the thread
     ! team already takes blocks dynamically; avoid a serial stencil pass.
     if (n >= 512 .and. mpi_size > 1) call estimate_stencil_work(cells, domain, search_work)
@@ -61,6 +75,7 @@ contains
     else
       call search_mpi()
     end if
+    call move_alloc(old%neighbors, contacts%neighbors)
     if (status == search_ok) then
       if (move_springs) call transfer_local_springs()
       return
@@ -253,12 +268,12 @@ contains
     end if
     do i = first, last
       if (keep_history) contacts%row(i-first+1) = contacts%n + 1
-      listed = allocated(particles%bead_pairs) .and. adhesion_work <= 0
-      if (listed) listed = particles%bead_pairs(0,i) >= 0
+      listed = allocated(old%neighbors)
+      if (listed) listed = old%neighbors%partner(0,i) >= 0
       if (listed) then
-        nneighbors = particles%bead_pairs(0,i)
-        neighbors(:nneighbors) = particles%bead_pairs(1:nneighbors,i)
-        call order_bead_pairs(cells, domain, i, neighbors, nneighbors)
+        nneighbors = old%neighbors%partner(0,i)
+        neighbors(:nneighbors) = old%neighbors%partner(1:nneighbors,i)
+        call order_neighbors(cells, domain, i, neighbors, nneighbors)
       else
         call neighbor_cells(cells, domain, i, neighbors, nneighbors)
       end if

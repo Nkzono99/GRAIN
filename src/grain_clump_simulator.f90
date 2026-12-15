@@ -15,7 +15,6 @@ module grain_clump_simulator
   use grain_rigid, only: clump_shape_t,read_clump,rotation_matrix,rigid_omega,rigid_drift
   use grain_vectors, only: cross
   use grain_parallel, only: worker_count
-  use grain_cells, only: refresh_bead_pairs
   use grain_io, only: diagnostics_file_t,wheel_file_t,write_particles_csv,write_contacts_csv,write_summary
   use grain_checkpoint, only: write_snapshot, write_rigid_checkpoint, read_rigid_checkpoint, checkpoint_shape_identity
   use grain_vibration, only: box_motion,vibration_end
@@ -40,7 +39,7 @@ contains
     type(deposition_state_t) :: state
     type(domain_t) :: contact_domain
     real(dp), allocatable :: momentum(:,:),principal(:,:),offset(:,:),vhalf(:,:),lhalf(:,:),vh(:,:),wh(:,:)
-    real(dp), allocatable :: grown(:,:), bead_reference(:,:)
+    real(dp), allocatable :: grown(:,:)
     real(dp) :: r(3,3),u1,u2,u3,kinetic,translation,rotation,overlap,residual,weight,scale,bound
     ! Box-frame vibration as for spheres: coordinates follow the floor and every body
     ! feels -m*a_box at its centre of mass (no torque in a non-rotating frame).
@@ -574,9 +573,6 @@ contains
       end do
       !$omp end parallel do
       call wrap_particles(beads,cfg%domain,error)
-      if (allocated(error)) return
-      if (.not. allocated(beads%owner_neighbors) .and. size(beads%id)>=2048) &
-        call refresh_bead_pairs(beads,cfg%domain,bead_reference,error)
     end subroutine update_geometry
 
     subroutine update_velocities()
