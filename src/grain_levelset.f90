@@ -26,6 +26,7 @@ module grain_levelset
   use grain_particles, only: particles_t
   use grain_domain, only: domain_t, minimum_image
   use grain_parallel, only: worker_count
+!$ use omp_lib, only: omp_get_thread_num
   use grain_cells, only: cells_t, build_cells, neighbor_cells
   use grain_walls, only: plane_distance
   use grain_wheel, only: wheel_near, wheel_parts, wheel_part_geometry, wheel_part_offset, &
@@ -83,6 +84,9 @@ module grain_levelset
     integer :: j = 0, id_i = 0, id_j = 0, n_i = 0, n = 0
     integer(i64) :: key(3) = 0
     logical :: valid = .false.
+    ! Additional displacement certified by the smallest gap of any rejected
+    ! group, cluster or node. Useful for pairs with no nearby surface nodes.
+    real(dp) :: spare = 0
     ! Relative pose when listed. For the floor, shift_i holds the normal in i.
     real(dp) :: relative(3,3) = 0, shift_i(3) = 0, shift_j(3) = 0, height = 0
     integer, allocatable :: node(:)
@@ -486,46 +490,44 @@ contains
     real(dp), intent(in), optional :: history_velocity(:,:), history_omega(:,:)
     logical, intent(in), optional :: same_geometry
     type(particles_t) :: virtual
-    type(contact_t) :: entry
+    real(dp) :: raw_overlap
+    logical :: reuse
     real(dp) :: reference, force(3), ci(3), cj(3), hvi(3), hvj(3), hwi(3), hwj(3)
     real(dp) :: wall_velocity(3), wall_omega(3)
     integer :: n, i, j, k, a, b, workers
 
     n = size(bodies%id)
+    reuse = .false.
     if (present(same_geometry)) then
-      if (same_geometry .and. allocated(patches%row)) then
-        if (size(patches%row) == n+1) then
-          ! As a rebuild matching each contact to itself: no history transport in between.
-          do k = 1, patches%n
-            patches%item(k)%previous_normal = patches%item(k)%normal
-            patches%item(k)%previous_arm_i = patches%item(k)%arm_i
-            patches%item(k)%previous_arm_j = patches%item(k)%arm_j
-          end do
-          go to 100
-        end if
-      end if
+      if (same_geometry .and. allocated(patches%row)) reuse = size(patches%row) == n+1
     end if
-    call rebuild_patches(bodies, shapes, shape_id, domain, settings, patches, dt, error)
-    if (allocated(error)) return
+    if (.not. reuse) then
+      call rebuild_patches(bodies, shapes, shape_id, domain, settings, patches, dt, error)
+      if (allocated(error)) return
+    end if
 
-100 bodies%force = 0
+    bodies%force = 0
     bodies%torque = 0
     domain%wheel%force = 0
     domain%wheel%torque = 0
     domain%wheel%contacts = 0
     if (patches%n == 0) return
     reference = model%reference_overlap_ratio*settings%contact_radius_ratio*sum(bodies%radius)/n
-    allocate(virtual%radius(2*patches%n), virtual%mass(2*patches%n), virtual%inertia(2*patches%n))
-    allocate(virtual%velocity(3,2*patches%n), virtual%omega(3,2*patches%n))
     workers = worker_count(patches%n, 64)
-    !$omp parallel do default(none) num_threads(workers) if(workers > 1) schedule(static) &
-    !$omp& shared(patches, virtual, bodies, domain, settings, history_velocity, history_omega, reference, model, dt) &
-    !$omp& private(i, j, a, b, ci, cj, hvi, hvj, hwi, hwj, entry, wall_velocity, wall_omega)
+    ! A virtual pair is used for just one evaluation. Give each thread a
+    ! separate pair, padded so writes stay off its neighbours' cache lines.
+    allocate(virtual%radius(8*workers), virtual%mass(8*workers), virtual%inertia(8*workers))
+    allocate(virtual%velocity(3,8*workers), virtual%omega(3,8*workers))
+    !$omp parallel default(none) num_threads(workers) if(workers > 1) &
+    !$omp& shared(patches, virtual, bodies, domain, settings, history_velocity, history_omega, reference, model, dt, reuse) &
+    !$omp& private(i, j, a, b, ci, cj, hvi, hvj, hwi, hwj, raw_overlap, wall_velocity, wall_omega)
+    a = 1
+!$  a = 1+8*omp_get_thread_num()
+    b = a+1
+    !$omp do schedule(static)
     do k = 1, patches%n
       i = patches%item(k)%i
       j = patches%item(k)%j
-      a = 2*k-1
-      b = 2*k
       ! Virtual spheres touch at the contact point: centres on the normal, overlap as found.
       ci = patches%point(:,k)+patches%item(k)%arm_i*patches%item(k)%normal
       virtual%radius(a) = settings%contact_radius_ratio*bodies%radius(i)
@@ -557,30 +559,38 @@ contains
         virtual%radius(b) = 1; virtual%mass(b) = 1; virtual%inertia(b) = 1
         virtual%velocity(:,b) = 0; virtual%omega(:,b) = 0
       end if
-      entry = patches%item(k)
-      entry%i = a
-      entry%j = merge(b, j, j > 0)
-      entry%overlap = max(0.0_dp, patches%item(k)%overlap-patches%offset(k))
-      if (j < 0) then
-        wall_velocity = wheel_surface_velocity(domain%wheel, patches%lever_j(:,k), .false.)
-        wall_omega = [0.0_dp, domain%wheel%spin, 0.0_dp]
-        hvj = wall_velocity
-        hwj = wall_omega
-        if (present(history_velocity) .and. present(history_omega)) then
-          hvj = wheel_surface_velocity(domain%wheel, patches%lever_j(:,k), .true.)
-          hwj(2) = domain%wheel%spin_mid
+      associate (entry => patches%item(k))
+        if (reuse) then
+          ! No history transport between the two evaluations at the same pose.
+          entry%previous_normal = entry%normal
+          entry%previous_arm_i = entry%arm_i
+          entry%previous_arm_j = entry%arm_j
         end if
-        call evaluate_contact(virtual, model, entry, reference, dt, hvi-hvj, hwi, hwj, &
-          wall_velocity, wall_omega, wheel_wall_radius(domain%wheel, j, entry%normal))
-      else
-        call evaluate_contact(virtual, model, entry, reference, dt, hvi-hvj, hwi, hwj)
-      end if
-      entry%overlap = patches%item(k)%overlap
-      entry%i = i
-      entry%j = j
-      patches%item(k) = entry
+        raw_overlap = entry%overlap
+        entry%i = a
+        entry%j = merge(b, j, j > 0)
+        entry%overlap = max(0.0_dp, raw_overlap-patches%offset(k))
+        if (j < 0) then
+          wall_velocity = wheel_surface_velocity(domain%wheel, patches%lever_j(:,k), .false.)
+          wall_omega = [0.0_dp, domain%wheel%spin, 0.0_dp]
+          hvj = wall_velocity
+          hwj = wall_omega
+          if (present(history_velocity) .and. present(history_omega)) then
+            hvj = wheel_surface_velocity(domain%wheel, patches%lever_j(:,k), .true.)
+            hwj(2) = domain%wheel%spin_mid
+          end if
+          call evaluate_contact(virtual, model, entry, reference, dt, hvi-hvj, hwi, hwj, &
+            wall_velocity, wall_omega, wheel_wall_radius(domain%wheel, j, entry%normal))
+        else
+          call evaluate_contact(virtual, model, entry, reference, dt, hvi-hvj, hwi, hwj)
+        end if
+        entry%overlap = raw_overlap
+        entry%i = i
+        entry%j = j
+      end associate
     end do
-    !$omp end parallel do
+    !$omp end do
+    !$omp end parallel
     ! A body may participate in many rows. Sum in the original contact order.
     do k = 1, patches%n
       associate (entry => patches%item(k))
@@ -1187,7 +1197,7 @@ contains
       call move_alloc(values, to%value)
     end subroutine
 
-    ! True while no node of the pair has moved more than skin, relative to the other surface,
+    ! True while no node of the pair has moved more than skin + spare relative to the other surface,
     ! since the list was built. A node of i at r_i n in i's frame sits at
     ! R_j^T (R_i r_i n - s) in j's (world units); its displacement is at most
     ! |R_j^T R_i - R_j0^T R_i0| r_i bound_i + |R_j^T s - R_j0^T s0| (Frobenius norm), and
@@ -1209,10 +1219,10 @@ contains
         turn = norm2(matmul(transpose(rot(:,:,j)), rot(:,:,i))-list%relative)
         moved_i = turn*bodies%radius(i)*shapes(shape_id(i))%bound &
           +norm2(matmul(transpose(rot(:,:,j)), s)-list%shift_i)
-        if (moved_i > skin) return
+        if (moved_i > skin+list%spare) return
         moved_j = turn*bodies%radius(j)*shapes(shape_id(j))%bound &
           +norm2(matmul(transpose(rot(:,:,i)), s)-list%shift_j)
-        if (moved_j > skin) return
+        if (moved_j > skin+list%spare) return
       else if (j < 0) then
         ! Rotation about y leaves the rim's distance unchanged. Plates turn
         ! with the wheel, so compare poses in the co-rotating frame.
@@ -1222,12 +1232,12 @@ contains
           moved_i = norm2(matmul(transpose(wheel_rot), rot(:,:,i))-list%relative)*bound(i) &
             +norm2(matmul(transpose(wheel_rot), s)-list%shift_i)
         end if
-        if (moved_i > skin) return
+        if (moved_i > skin+list%spare) return
       else
         moved_i = abs(plane_distance(domain%floor, bodies%position(:,i))-list%height) &
           +norm2(matmul(transpose(rot(:,:,i)), domain%floor%normal) &
           -list%shift_i)*bodies%radius(i)*shapes(shape_id(i))%bound
-        if (moved_i > skin) return
+        if (moved_i > skin+list%spare) return
       end if
       ok = .true.
     end function
@@ -1239,6 +1249,7 @@ contains
       integer, intent(in) :: i, j
       real(dp), intent(in) :: s(3), eps, skin
       list%valid = .true.
+      list%spare = bodies%radius(i)
       list%j = j
       list%id_i = bodies%id(i)
       list%id_j = 0
@@ -1262,31 +1273,40 @@ contains
       call gather(list, i, [0.0_dp, 0.0_dp, 0.0_dp], j, s, list_limit(j, eps, skin))
       list%n_i = list%n
       if (j > 0) call gather(list, j, s, i, [0.0_dp, 0.0_dp, 0.0_dp], list_limit(i, eps, skin))
+      ! For populated lists keep the usual limit on the distance change of
+      ! listed nodes. Empty lists only have to guard the rejected regions.
+      if (list%n > 0) list%spare = 0
     end subroutine
 
     ! Append, in collect's order, the nodes of p whose sampled distance to q is below limit.
-    ! Cells are skipped only when the Lipschitz bound puts all their nodes beyond it.
+    ! For each rejected region keep its lower distance bound. A node cannot
+    ! reach the candidate margin until the pose changes by at least
+    ! (lower_bound - eps) / Lipschitz. The list limit already covers skin.
     subroutine gather(list, p, op, q, oq, limit)
       type(node_list_t), intent(inout) :: list
       integer, intent(in) :: p, q
       real(dp), intent(in) :: op(3), oq(3), limit
-      real(dp) :: m(3,3), t(3), value, x(3), rq, slack, lq
+      real(dp) :: m(3,3), t(3), value, x(3), rq, slack, lq, lower
       integer :: g, gc, c, k, node
       integer, allocatable :: grown(:)
       real(dp), allocatable :: grown_value(:)
       call side_frame(p, op, q, oq, limit, m, t, rq, slack)
+      lower = huge(1.0_dp)
       lq = 1
       if (q > 0) lq = shapes(shape_id(q))%lipschitz
       associate(sp => shapes(shape_id(p)))
         do g = 1, sp%ngroup
-          if (beyond(p, q, op, m, t, rq, lq, limit, sp%group_center(:,g), sp%group_radius(g))) cycle
+          if (beyond(p, q, op, m, t, rq, lq, limit, lower, sp%group_center(:,g), sp%group_radius(g))) cycle
           do gc = sp%group_start(g), sp%group_start(g+1)-1
           c = sp%group_cluster(gc)
-          if (beyond(p, q, op, m, t, rq, lq, limit, sp%cluster_center(:,c), sp%cluster_radius(c))) cycle
+          if (beyond(p, q, op, m, t, rq, lq, limit, lower, sp%cluster_center(:,c), sp%cluster_radius(c))) cycle
           do k = sp%cluster_start(c), sp%cluster_start(c+1)-1
             node = sp%cluster_node(k)
             call node_distance(p, op, q, m, t, rq, node, limit, value, x)
-            if (value >= limit) cycle
+            if (value >= limit) then
+              lower = min(lower, value)
+              cycle
+            end if
             if (.not. allocated(list%node)) allocate(list%node(32), list%value(32))
             if (list%n == size(list%node)) then
               allocate(grown(2*list%n), grown_value(2*list%n))
@@ -1302,19 +1322,30 @@ contains
           end do
         end do
       end associate
+      list%spare = min(list%spare, (lower-limit)/(lq*(1+1e-6_dp)))
     end subroutine
 
-    ! True if every node of p within radius (radii of p) of centre has sampled distance >= limit.
-    logical function beyond(p, q, op, m, t, rq, lq, limit, centre, radius)
+    ! Reject a whole cell when it cannot pass the bounding-sphere test in
+    ! far(), or the Lipschitz lower bound rules out a candidate. Cell centres
+    ! are means of nodes or clusters, so the same pose bound applies to them.
+    logical function beyond(p, q, op, m, t, rq, lq, limit, lower, centre, radius)
       integer, intent(in) :: p, q
       real(dp), intent(in) :: op(3), m(3,3), t(3), rq, lq, limit, centre(3), radius
-      real(dp) :: phi
+      real(dp), intent(inout) :: lower
+      real(dp) :: phi, coord(3), gap, cell_radius
+      cell_radius = bodies%radius(p)*radius
       if (q > 0) then
-        call levelset_sample(shapes(shape_id(q)), matmul(m, centre)+t, phi)
-        beyond = rq*phi-lq*bodies%radius(p)*radius >= limit
+        coord = matmul(m, centre)+t
+        gap = rq*sqrt(sum(coord**2))-(bound(q)+cell_radius)*(1+1e-12_dp)
+        if (gap < limit) then
+          call levelset_sample(shapes(shape_id(q)), coord, phi)
+          gap = rq*phi-lq*cell_radius
+        end if
       else
-        beyond = wall_phi(p, q, op+bodies%radius(p)*matmul(rot(:,:,p), centre), t)-bodies%radius(p)*radius >= limit
+        gap = wall_phi(p, q, op+bodies%radius(p)*matmul(rot(:,:,p), centre), t)-cell_radius
       end if
+      beyond = gap >= limit
+      if (beyond) lower = min(lower, gap)
     end function
 
     ! True if no node of body p within distance radius (radii of p) of centre (body-p frame)
