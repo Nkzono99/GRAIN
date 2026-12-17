@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below, and state the version you used."
+type: software
+title: "GRAIN: Granular Regolith Assembly and Interaction Numerics"
+abstract: >-
+  A three-dimensional discrete element method (DEM) simulator that packs layers
+  of fine grains such as lunar regolith and exports the grain configurations
+  to the surface-charging code BEACH.
+authors:
+  - family-names: "Nakazono"
+    given-names: "Jin"
+    affiliation: "Graduate School of Law, Kobe University"
+    orcid: "https://orcid.org/0000-0003-3995-1682"
+# Zenodo concept DOI: it covers every release and resolves to the latest one.
+# version and date-released are left out so that they cannot go stale.
+doi: 10.5281/zenodo.25019995
+# License of GRAIN's own code; see NOTICE for the bundled third-party parts.
+license: MPL-2.0
+repository-code: "https://github.com/Nkzono99/GRAIN"
